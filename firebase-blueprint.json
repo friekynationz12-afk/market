@@ -1,0 +1,659 @@
+{
+  "entities": {
+    "SellerProfile": {
+      "title": "SellerProfile",
+      "description": "Public storefront profile for a registered Kisakye Market seller. Strictly free of PII (no phone, email, NIN, payout account, or street address).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the seller owning this storefront."
+        },
+        "shopName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Public display name of the shop or business."
+        },
+        "shopSlug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "description": "Lowercase URL-friendly store handle."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Short storefront bio visible to buyers."
+        },
+        "sellerType": {
+          "type": "string",
+          "enum": ["individual", "business", "wholesaler"],
+          "description": "Classification of the seller."
+        },
+        "sellingMode": {
+          "type": "string",
+          "enum": ["retail", "wholesale", "both"],
+          "description": "Whether the seller offers retail, wholesale, or both."
+        },
+        "primaryCategory": {
+          "type": "string",
+          "enum": [
+            "electronics",
+            "phones",
+            "fashion",
+            "home",
+            "vehicles",
+            "agriculture",
+            "beauty",
+            "supermarket",
+            "kids",
+            "sports"
+          ],
+          "description": "Primary marketplace category slug."
+        },
+        "secondaryCategories": {
+          "type": "array",
+          "description": "Up to 4 additional category slugs."
+        },
+        "region": {
+          "type": "string",
+          "enum": ["Central", "Western", "Eastern", "Northern"],
+          "description": "Ugandan geographic region."
+        },
+        "district": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "description": "Ugandan district where the shop operates."
+        },
+        "town": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Town, division, or trading center."
+        },
+        "fulfillmentOptions": {
+          "type": "array",
+          "description": "Supported fulfillment methods (pickup, self_delivery, kisakye_courier)."
+        },
+        "dispatchTime": {
+          "type": "string",
+          "enum": ["same_day", "1_2_days", "3_5_days"],
+          "description": "Typical dispatch timeframe."
+        },
+        "nationwideDelivery": {
+          "type": "boolean",
+          "description": "Whether the seller ships across Uganda."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "needs_info", "rejected"],
+          "description": "Verification status controlled by admins."
+        },
+        "reviewNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400,
+          "description": "Optional note from verification team."
+        },
+        "subscriptionPlan": {
+          "type": "string",
+          "enum": ["none", "daily", "weekly", "monthly"],
+          "description": "Current active seller subscription tier (admin-controlled)."
+        },
+        "subscriptionStatus": {
+          "type": "string",
+          "enum": ["none", "pending", "active", "expired"],
+          "description": "Current seller subscription status (admin-controlled)."
+        },
+        "subscriptionExpiresAtMs": {
+          "type": "number",
+          "description": "Epoch milliseconds when the active subscription expires (0 when inactive)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when seller registered."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "shopName",
+        "shopSlug",
+        "description",
+        "sellerType",
+        "sellingMode",
+        "primaryCategory",
+        "secondaryCategories",
+        "region",
+        "district",
+        "town",
+        "fulfillmentOptions",
+        "dispatchTime",
+        "nationwideDelivery",
+        "status",
+        "reviewNote",
+        "subscriptionPlan",
+        "subscriptionStatus",
+        "subscriptionExpiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SellerVerification": {
+      "title": "SellerVerification",
+      "description": "Private PII and payout verification record isolated strictly to the seller owner and admins. ID / NIN is optional.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching parent seller document."
+        },
+        "legalName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Seller full legal name."
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 9,
+          "maxLength": 20,
+          "pattern": "^(\\+256|0)7[0-9]{8}$",
+          "description": "Primary Ugandan mobile phone number."
+        },
+        "whatsapp": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20,
+          "description": "Optional WhatsApp number."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160,
+          "description": "Verified account email address."
+        },
+        "businessRegNo": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60,
+          "description": "Optional URSB registration or URA TIN number."
+        },
+        "physicalAddress": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 200,
+          "description": "Street, arcade, building, or shop unit."
+        },
+        "idType": {
+          "type": "string",
+          "enum": ["none", "national_id", "passport", "driving_permit"],
+          "description": "Optional government ID document type."
+        },
+        "idNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "pattern": "^[A-Za-z0-9\\-/]*$",
+          "description": "Optional government ID or Uganda NIN number."
+        },
+        "idDocumentLabel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Optional filename/reference confirmation of the ID document."
+        },
+        "payoutMethod": {
+          "type": "string",
+          "enum": ["mtn_momo", "airtel_money", "bank_transfer"],
+          "description": "Preferred settlement payout channel."
+        },
+        "payoutAccount": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 40,
+          "pattern": "^[A-Za-z0-9+\\-\\s]+$",
+          "description": "Mobile Money phone number or bank account number."
+        },
+        "payoutName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Registered name on the Mobile Money or bank account."
+        },
+        "bankName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Bank name when payoutMethod is bank_transfer."
+        },
+        "agreedToTerms": {
+          "type": "boolean",
+          "description": "Seller accepted Kisakye Market seller policy and authenticity rules."
+        },
+        "submittedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of initial verification submission."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "legalName",
+        "phone",
+        "whatsapp",
+        "email",
+        "businessRegNo",
+        "physicalAddress",
+        "idType",
+        "idNumber",
+        "idDocumentLabel",
+        "payoutMethod",
+        "payoutAccount",
+        "payoutName",
+        "bankName",
+        "agreedToTerms",
+        "submittedAt",
+        "updatedAt"
+      ]
+    },
+    "SellerSubscription": {
+      "title": "SellerSubscription",
+      "description": "Seller subscription payment request and approval record (Daily 1,000 UGX, Weekly 2,500 UGX, Monthly 5,000 UGX).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the subscribing seller."
+        },
+        "sellerShopName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name of the seller storefront."
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["daily", "weekly", "monthly"],
+          "description": "Subscription tier selected."
+        },
+        "amountUgx": {
+          "type": "number",
+          "description": "Fee in UGX (1000 daily, 2500 weekly, 5000 monthly)."
+        },
+        "durationDays": {
+          "type": "number",
+          "description": "Duration in days (1 daily, 7 weekly, 30 monthly)."
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["mtn_momo", "airtel_money", "bank_transfer"],
+          "description": "Payment channel used."
+        },
+        "payerPhone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20,
+          "description": "Mobile money phone number used for payment."
+        },
+        "paymentRef": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60,
+          "pattern": "^[A-Za-z0-9_\\-\\s]+$",
+          "description": "Mobile Money transaction ID or bank reference."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "active", "rejected", "expired"],
+          "description": "Approval state controlled strictly by admin."
+        },
+        "reviewNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400,
+          "description": "Optional note from admin reviewer."
+        },
+        "expiresAtMs": {
+          "type": "number",
+          "description": "Epoch ms when the activated plan expires (0 while pending)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of request."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest status update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "sellerShopName",
+        "plan",
+        "amountUgx",
+        "durationDays",
+        "paymentMethod",
+        "payerPhone",
+        "paymentRef",
+        "status",
+        "reviewNote",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProductListing": {
+      "title": "ProductListing",
+      "description": "Product listed by a registered and actively subscribed Kisakye Market seller.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the seller."
+        },
+        "sellerShopName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name of the seller storefront."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Product title."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 800,
+          "description": "Product description."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "electronics",
+            "phones",
+            "fashion",
+            "home",
+            "vehicles",
+            "agriculture",
+            "beauty",
+            "supermarket",
+            "kids",
+            "sports"
+          ],
+          "description": "Marketplace category slug."
+        },
+        "priceUgx": {
+          "type": "number",
+          "description": "Selling price in UGX."
+        },
+        "compareAtUgx": {
+          "type": "number",
+          "description": "Optional original price before discount in UGX (0 when no discount)."
+        },
+        "wholesale": {
+          "type": "boolean",
+          "description": "Whether bulk/wholesale pricing applies."
+        },
+        "minOrderQty": {
+          "type": "number",
+          "description": "Minimum order quantity (1 for retail)."
+        },
+        "stockQty": {
+          "type": "number",
+          "description": "Available inventory count."
+        },
+        "emoji": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "description": "Display icon emoji matching Kisakye Market storefront cards."
+        },
+        "tone": {
+          "type": "string",
+          "enum": ["sky", "lime", "rose", "teal", "indigo", "pink", "amber", "slate", "emerald"],
+          "description": "Card backdrop gradient tone."
+        },
+        "district": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "description": "Seller district for buyer delivery context."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the product is visible on the storefront."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "sellerShopName",
+        "title",
+        "description",
+        "category",
+        "priceUgx",
+        "compareAtUgx",
+        "wholesale",
+        "minOrderQty",
+        "stockQty",
+        "emoji",
+        "tone",
+        "district",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Buyer order placed from the Kisakye Market cart and managed by the admin.",
+      "type": "object",
+      "properties": {
+        "orderNumber": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9\\-]+$",
+          "description": "Human-readable order code (e.g. KM-482910)."
+        },
+        "buyerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the buyer."
+        },
+        "buyerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Full name of the buyer."
+        },
+        "buyerPhone": {
+          "type": "string",
+          "minLength": 9,
+          "maxLength": 20,
+          "pattern": "^(\\+256|0)7[0-9]{8}$",
+          "description": "Ugandan mobile phone number for delivery coordination."
+        },
+        "deliveryAddress": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 200,
+          "description": "Delivery area, street, or district."
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["mobile_money", "cash_on_delivery"],
+          "description": "Selected payment method."
+        },
+        "itemsSummary": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 1000,
+          "description": "Formatted summary of ordered items and quantities."
+        },
+        "itemCount": {
+          "type": "number",
+          "description": "Total unit count across all items in the order."
+        },
+        "sellerNames": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 300,
+          "description": "Comma-separated shop names fulfilled by this order."
+        },
+        "sellerIds": {
+          "type": "array",
+          "description": "Up to 20 Firebase Auth UIDs of sellers whose live products are in this order."
+        },
+        "subtotalUgx": {
+          "type": "number",
+          "description": "Order subtotal in UGX before delivery fee."
+        },
+        "deliveryFeeUgx": {
+          "type": "number",
+          "description": "Delivery fee in UGX (0 when free)."
+        },
+        "totalUgx": {
+          "type": "number",
+          "description": "Total order amount in UGX (subtotal + delivery)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "confirmed", "dispatched", "delivered", "cancelled"],
+          "description": "Fulfillment status controlled by admin."
+        },
+        "adminNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400,
+          "description": "Optional note from admin regarding fulfillment or payment."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when order was placed."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "orderNumber",
+        "buyerId",
+        "buyerName",
+        "buyerPhone",
+        "deliveryAddress",
+        "paymentMethod",
+        "itemsSummary",
+        "itemCount",
+        "sellerNames",
+        "subtotalUgx",
+        "deliveryFeeUgx",
+        "totalUgx",
+        "status",
+        "adminNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoreAnnouncement": {
+      "title": "StoreAnnouncement",
+      "description": "Live storefront announcement banner controlled solely by the admin.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the announcement banner is shown on the home page."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Announcement copy shown to shoppers."
+        },
+        "tone": {
+          "type": "string",
+          "enum": ["brand", "orange", "emerald"],
+          "description": "Visual accent style for the banner."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": ["enabled", "message", "tone", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/sellers/{sellerId}": {
+      "schema": { "$ref": "#/entities/SellerProfile" },
+      "description": "Public storefront profiles for registered sellers (no PII), plus admin-managed subscription state."
+    },
+    "/sellers/{sellerId}/private/verification": {
+      "schema": { "$ref": "#/entities/SellerVerification" },
+      "description": "Private PII and payout verification records restricted strictly to owner and admin (ID/NIN optional)."
+    },
+    "/subscriptions/{subscriptionId}": {
+      "schema": { "$ref": "#/entities/SellerSubscription" },
+      "description": "Seller subscription payment requests sent to 0755576121 and managed by admin."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/ProductListing" },
+      "description": "Marketplace product listings requiring an active seller subscription (or admin override) to create."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders placed via checkout, visible to buyer, involved sellers, and admin."
+    },
+    "/settings/announcement": {
+      "schema": { "$ref": "#/entities/StoreAnnouncement" },
+      "description": "Public storefront announcement banner managed solely by admin."
+    }
+  }
+}

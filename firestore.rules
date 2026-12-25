@@ -1,0 +1,632 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'friekynationz12@gmail.com'
+      );
+    }
+
+    function isCategoryValid(cat) {
+      return cat in [
+        'electronics', 'phones', 'fashion', 'home', 'vehicles',
+        'agriculture', 'beauty', 'supermarket', 'kids', 'sports'
+      ];
+    }
+
+    function isToneValid(tone) {
+      return tone in ['sky', 'lime', 'rose', 'teal', 'indigo', 'pink', 'amber', 'slate', 'emerald'];
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidImageUrl(url) {
+      return url is string && url.size() <= 350000 && (
+        url == ''
+        || url.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        || url.matches('^https://.*')
+      );
+    }
+
+    function isValidImageList(arr) {
+      return arr is list && arr.size() <= 3
+        && (arr.size() < 1 || isValidImageUrl(arr[0]))
+        && (arr.size() < 2 || isValidImageUrl(arr[1]))
+        && (arr.size() < 3 || isValidImageUrl(arr[2]));
+    }
+
+    function isValidPlanFee(plan, amount, days) {
+      return (plan == 'daily' && amount == 1000 && days == 1)
+        || (plan == 'weekly' && amount == 2500 && days == 7)
+        || (plan == 'monthly' && amount == 5000 && days == 30);
+    }
+
+    function sellerHasActiveSub(sellerId) {
+      let sData = get(/databases/$(database)/documents/sellers/$(sellerId)).data;
+      return 'subscriptionStatus' in sData
+        && sData.subscriptionStatus == 'active'
+        && 'subscriptionExpiresAtMs' in sData
+        && sData.subscriptionExpiresAtMs is number
+        && sData.subscriptionExpiresAtMs > request.time.toMillis();
+    }
+
+    function isValidSellerProfile(data) {
+      return data.ownerId is string
+        && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.shopName is string && data.shopName.size() >= 2 && data.shopName.size() <= 80
+        && data.shopSlug is string && data.shopSlug.size() >= 2 && data.shopSlug.size() <= 60
+        && data.shopSlug.matches('^[a-z0-9]+(?:-[a-z0-9]+)*$')
+        && data.description is string && data.description.size() <= 500
+        && data.sellerType in ['individual', 'business', 'wholesaler']
+        && data.sellingMode in ['retail', 'wholesale', 'both']
+        && isCategoryValid(data.primaryCategory)
+        && isValidStringList(data.secondaryCategories, 4)
+        && data.region in ['Central', 'Western', 'Eastern', 'Northern']
+        && data.district is string && data.district.size() >= 2 && data.district.size() <= 60
+        && data.town is string && data.town.size() >= 2 && data.town.size() <= 80
+        && isValidStringList(data.fulfillmentOptions, 3)
+        && data.fulfillmentOptions.size() >= 1
+        && data.dispatchTime in ['same_day', '1_2_days', '3_5_days']
+        && data.nationwideDelivery is bool
+        && data.status in ['pending', 'approved', 'needs_info', 'rejected']
+        && data.reviewNote is string && data.reviewNote.size() <= 400
+        && (!('logoUrl' in data) || isValidImageUrl(data.logoUrl))
+        && (!('coverUrl' in data) || isValidImageUrl(data.coverUrl))
+        && (!('subscriptionPlan' in data) || data.subscriptionPlan in ['none', 'daily', 'weekly', 'monthly'])
+        && (!('subscriptionStatus' in data) || data.subscriptionStatus in ['none', 'pending', 'active', 'expired'])
+        && (!('subscriptionExpiresAtMs' in data) || (data.subscriptionExpiresAtMs is number && data.subscriptionExpiresAtMs >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSellerVerification(data) {
+      return data.ownerId is string
+        && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.legalName is string && data.legalName.size() >= 2 && data.legalName.size() <= 120
+        && data.phone is string && data.phone.size() >= 9 && data.phone.size() <= 20
+        && data.phone.matches('^(\\+256|0)7[0-9]{8}$')
+        && data.whatsapp is string && data.whatsapp.size() <= 20
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.businessRegNo is string && data.businessRegNo.size() <= 60
+        && data.physicalAddress is string && data.physicalAddress.size() >= 4 && data.physicalAddress.size() <= 200
+        && data.idType in ['none', 'national_id', 'passport', 'driving_permit']
+        && data.idNumber is string && data.idNumber.size() <= 40
+        && data.idNumber.matches('^[A-Za-z0-9\\-/]*$')
+        && data.idDocumentLabel is string && data.idDocumentLabel.size() <= 120
+        && data.payoutMethod in ['mtn_momo', 'airtel_money', 'bank_transfer']
+        && data.payoutAccount is string && data.payoutAccount.size() >= 6 && data.payoutAccount.size() <= 40
+        && data.payoutAccount.matches('^[A-Za-z0-9+\\-\\s]+$')
+        && data.payoutName is string && data.payoutName.size() >= 2 && data.payoutName.size() <= 120
+        && data.bankName is string && data.bankName.size() <= 80
+        && data.agreedToTerms is bool && data.agreedToTerms == true
+        && data.submittedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubscription(data) {
+      return data.ownerId is string
+        && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.sellerShopName is string && data.sellerShopName.size() >= 2 && data.sellerShopName.size() <= 80
+        && data.plan in ['daily', 'weekly', 'monthly']
+        && data.amountUgx is number
+        && data.durationDays is number
+        && isValidPlanFee(data.plan, data.amountUgx, data.durationDays)
+        && data.paymentMethod in ['mtn_momo', 'airtel_money', 'bank_transfer']
+        && data.payerPhone is string && data.payerPhone.size() <= 20
+        && data.paymentRef is string && data.paymentRef.size() >= 3 && data.paymentRef.size() <= 60
+        && data.paymentRef.matches('^[A-Za-z0-9_\\-\\s]+$')
+        && data.status in ['pending', 'active', 'rejected', 'expired']
+        && data.reviewNote is string && data.reviewNote.size() <= 400
+        && data.expiresAtMs is number && data.expiresAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProductListing(data) {
+      return data.ownerId is string
+        && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.sellerShopName is string && data.sellerShopName.size() >= 2 && data.sellerShopName.size() <= 80
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 100
+        && data.description is string && data.description.size() <= 800
+        && isCategoryValid(data.category)
+        && data.priceUgx is number && data.priceUgx >= 100 && data.priceUgx <= 500000000
+        && data.compareAtUgx is number && data.compareAtUgx >= 0 && data.compareAtUgx <= 500000000
+        && data.wholesale is bool
+        && data.minOrderQty is number && data.minOrderQty >= 1 && data.minOrderQty <= 10000
+        && data.stockQty is number && data.stockQty >= 0 && data.stockQty <= 100000
+        && data.emoji is string && data.emoji.size() >= 1 && data.emoji.size() <= 16
+        && isToneValid(data.tone)
+        && (!('images' in data) || isValidImageList(data.images))
+        && data.district is string && data.district.size() >= 2 && data.district.size() <= 60
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.orderNumber is string
+        && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 24
+        && data.orderNumber.matches('^[A-Z0-9\\-]+$')
+        && data.buyerId is string
+        && data.buyerId.size() >= 1 && data.buyerId.size() <= 128
+        && data.buyerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.buyerName is string && data.buyerName.size() >= 2 && data.buyerName.size() <= 120
+        && data.buyerPhone is string && data.buyerPhone.size() >= 9 && data.buyerPhone.size() <= 20
+        && data.buyerPhone.matches('^(\\+256|0)7[0-9]{8}$')
+        && data.deliveryAddress is string && data.deliveryAddress.size() >= 4 && data.deliveryAddress.size() <= 200
+        && data.paymentMethod in ['mobile_money', 'cash_on_delivery']
+        && data.itemsSummary is string && data.itemsSummary.size() >= 2 && data.itemsSummary.size() <= 1000
+        && data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 1000
+        && data.sellerNames is string && data.sellerNames.size() >= 2 && data.sellerNames.size() <= 300
+        && (!('sellerIds' in data) || isValidStringList(data.sellerIds, 20))
+        && data.subtotalUgx is number && data.subtotalUgx >= 100 && data.subtotalUgx <= 2000000000
+        && data.deliveryFeeUgx is number && data.deliveryFeeUgx >= 0 && data.deliveryFeeUgx <= 10000000
+        && data.totalUgx is number && data.totalUgx >= 100 && data.totalUgx <= 2000000000
+        && data.totalUgx == data.subtotalUgx + data.deliveryFeeUgx
+        && data.status in ['pending', 'confirmed', 'dispatched', 'delivered', 'cancelled']
+        && data.adminNote is string && data.adminNote.size() <= 400
+        && (!('trackingRef' in data) || (data.trackingRef is string && data.trackingRef.size() <= 60))
+        && (!('courierName' in data) || (data.courierName is string && data.courierName.size() <= 80))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Sellers public storefront profiles (NO PII)
+    match /sellers/{sellerId} {
+      allow get: if isValidId(sellerId) && (
+        (isSignedIn() && request.auth.uid == sellerId) ||
+        isAdmin() ||
+        (resource != null && existing().status == 'approved')
+      );
+
+      allow list: if existing().status == 'approved'
+        || (isSignedIn() && existing().ownerId == request.auth.uid)
+        || isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(sellerId)
+        && request.auth.uid == sellerId
+        && isValidSellerProfile(incoming())
+        && incoming().keys().hasAll([
+          'ownerId', 'shopName', 'shopSlug', 'description', 'sellerType', 'sellingMode',
+          'primaryCategory', 'secondaryCategories', 'region', 'district', 'town',
+          'fulfillmentOptions', 'dispatchTime', 'nationwideDelivery', 'status',
+          'reviewNote', 'subscriptionPlan', 'subscriptionStatus', 'subscriptionExpiresAtMs',
+          'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId', 'shopName', 'shopSlug', 'description', 'sellerType', 'sellingMode',
+          'primaryCategory', 'secondaryCategories', 'region', 'district', 'town',
+          'fulfillmentOptions', 'dispatchTime', 'nationwideDelivery', 'status',
+          'reviewNote', 'subscriptionPlan', 'subscriptionStatus', 'subscriptionExpiresAtMs',
+          'createdAt', 'updatedAt'
+        ])
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().reviewNote == ''
+        && incoming().subscriptionPlan == 'none'
+        && incoming().subscriptionStatus == 'none'
+        && incoming().subscriptionExpiresAtMs == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/sellers/$(sellerId)/private/verification);
+
+      allow update: if isVerifiedUser()
+        && isValidId(sellerId)
+        && isValidSellerProfile(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'shopName', 'shopSlug', 'description', 'sellerType', 'sellingMode',
+              'primaryCategory', 'secondaryCategories', 'region', 'district', 'town',
+              'fulfillmentOptions', 'dispatchTime', 'nationwideDelivery',
+              'logoUrl', 'coverUrl',
+              'status', 'reviewNote', 'subscriptionPlan', 'subscriptionStatus',
+              'subscriptionExpiresAtMs', 'updatedAt'
+            ])
+          )
+          ||
+          (
+            request.auth.uid == sellerId
+            && existing().status != 'rejected'
+            && incoming().status == existing().status
+            && incoming().reviewNote == existing().reviewNote
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'shopName', 'shopSlug', 'description', 'sellerType', 'sellingMode',
+              'primaryCategory', 'secondaryCategories', 'region', 'district', 'town',
+              'fulfillmentOptions', 'dispatchTime', 'nationwideDelivery',
+              'logoUrl', 'coverUrl', 'updatedAt'
+            ])
+          )
+          ||
+          (
+            request.auth.uid == sellerId
+            && existing().status == 'needs_info'
+            && incoming().status == 'pending'
+            && incoming().reviewNote == existing().reviewNote
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'shopName', 'shopSlug', 'description', 'sellerType', 'sellingMode',
+              'primaryCategory', 'secondaryCategories', 'region', 'district', 'town',
+              'fulfillmentOptions', 'dispatchTime', 'nationwideDelivery',
+              'logoUrl', 'coverUrl', 'status', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin();
+
+      // PII-isolated private verification subcollection (ID/NIN optional)
+      match /private/{docId} {
+        allow get: if isValidId(sellerId) && docId == 'verification' && (
+          (isSignedIn() && request.auth.uid == sellerId) || isAdmin()
+        );
+
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidId(sellerId)
+          && docId == 'verification'
+          && request.auth.uid == sellerId
+          && isValidSellerVerification(incoming())
+          && incoming().keys().hasAll([
+            'ownerId', 'legalName', 'phone', 'whatsapp', 'email', 'businessRegNo',
+            'physicalAddress', 'idType', 'idNumber', 'idDocumentLabel',
+            'payoutMethod', 'payoutAccount', 'payoutName', 'bankName',
+            'agreedToTerms', 'submittedAt', 'updatedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'ownerId', 'legalName', 'phone', 'whatsapp', 'email', 'businessRegNo',
+            'physicalAddress', 'idType', 'idNumber', 'idDocumentLabel',
+            'payoutMethod', 'payoutAccount', 'payoutName', 'bankName',
+            'agreedToTerms', 'submittedAt', 'updatedAt'
+          ])
+          && incoming().ownerId == request.auth.uid
+          && incoming().submittedAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/sellers/$(sellerId));
+
+        allow update: if isVerifiedUser()
+          && isValidId(sellerId)
+          && docId == 'verification'
+          && request.auth.uid == sellerId
+          && isValidSellerVerification(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().submittedAt == existing().submittedAt
+          && incoming().agreedToTerms == existing().agreedToTerms
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'legalName', 'phone', 'whatsapp', 'businessRegNo', 'physicalAddress',
+            'idType', 'idNumber', 'idDocumentLabel', 'payoutMethod',
+            'payoutAccount', 'payoutName', 'bankName', 'updatedAt'
+          ]);
+
+        allow delete: if isAdmin();
+      }
+    }
+
+    // Seller subscriptions (Daily 1,000 | Weekly 2,500 | Monthly 5,000 UGX)
+    match /subscriptions/{subscriptionId} {
+      allow get: if isValidId(subscriptionId) && (
+        (isSignedIn() && resource != null && existing().ownerId == request.auth.uid) ||
+        isAdmin()
+      );
+
+      allow list: if (isSignedIn() && existing().ownerId == request.auth.uid) || isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(subscriptionId)
+        && isValidSubscription(incoming())
+        && incoming().keys().hasAll([
+          'ownerId', 'sellerShopName', 'plan', 'amountUgx', 'durationDays',
+          'paymentMethod', 'payerPhone', 'paymentRef', 'status', 'reviewNote',
+          'expiresAtMs', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId', 'sellerShopName', 'plan', 'amountUgx', 'durationDays',
+          'paymentMethod', 'payerPhone', 'paymentRef', 'status', 'reviewNote',
+          'expiresAtMs', 'createdAt', 'updatedAt'
+        ])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            incoming().ownerId == request.auth.uid
+            && incoming().status == 'pending'
+            && incoming().reviewNote == ''
+            && incoming().expiresAtMs == 0
+            && exists(/databases/$(database)/documents/sellers/$(request.auth.uid))
+          )
+          ||
+          (
+            isAdmin()
+            && incoming().status == 'active'
+            && incoming().expiresAtMs > request.time.toMillis()
+            && exists(/databases/$(database)/documents/sellers/$(incoming().ownerId))
+          )
+        );
+
+      allow update: if isAdmin()
+        && isValidId(subscriptionId)
+        && isValidSubscription(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'reviewNote', 'expiresAtMs', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin();
+    }
+
+    // Marketplace product listings (requires active subscription or admin)
+    match /products/{productId} {
+      allow get: if isValidId(productId) && (
+        (resource != null && existing().active == true) ||
+        (isSignedIn() && resource != null && existing().ownerId == request.auth.uid) ||
+        isAdmin()
+      );
+
+      allow list: if existing().active == true
+        || (isSignedIn() && existing().ownerId == request.auth.uid)
+        || isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(productId)
+        && isValidProductListing(incoming())
+        && incoming().keys().hasAll([
+          'ownerId', 'sellerShopName', 'title', 'description', 'category',
+          'priceUgx', 'compareAtUgx', 'wholesale', 'minOrderQty', 'stockQty',
+          'emoji', 'tone', 'district', 'active', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId', 'sellerShopName', 'title', 'description', 'category',
+          'priceUgx', 'compareAtUgx', 'wholesale', 'minOrderQty', 'stockQty',
+          'emoji', 'tone', 'images', 'district', 'active', 'createdAt', 'updatedAt'
+        ])
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            exists(/databases/$(database)/documents/sellers/$(request.auth.uid))
+            && sellerHasActiveSub(request.auth.uid)
+          )
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(productId)
+        && isValidProductListing(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            request.auth.uid == existing().ownerId
+            && incoming().active == false
+            && incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt'])
+          )
+          ||
+          (
+            request.auth.uid == existing().ownerId
+            && exists(/databases/$(database)/documents/sellers/$(request.auth.uid))
+            && sellerHasActiveSub(request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'sellerShopName', 'title', 'description', 'category',
+              'priceUgx', 'compareAtUgx', 'wholesale', 'minOrderQty', 'stockQty',
+              'emoji', 'tone', 'images', 'district', 'active', 'updatedAt'
+            ])
+          )
+          ||
+          isAdmin()
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(productId) && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+    }
+
+    // Customer orders (buyer creates pending; involved sellers & admin can read; admin manages lifecycle)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && (
+        (isSignedIn() && resource != null && existing().buyerId == request.auth.uid) ||
+        (isSignedIn() && resource != null && 'sellerIds' in existing() && request.auth.uid in existing().sellerIds) ||
+        isAdmin()
+      );
+
+      allow list: if (isSignedIn() && existing().buyerId == request.auth.uid)
+        || (isSignedIn() && 'sellerIds' in existing() && request.auth.uid in existing().sellerIds)
+        || isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().keys().hasAll([
+          'orderNumber', 'buyerId', 'buyerName', 'buyerPhone', 'deliveryAddress',
+          'paymentMethod', 'itemsSummary', 'itemCount', 'sellerNames',
+          'subtotalUgx', 'deliveryFeeUgx', 'totalUgx', 'status', 'adminNote',
+          'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'orderNumber', 'buyerId', 'buyerName', 'buyerPhone', 'deliveryAddress',
+          'paymentMethod', 'itemsSummary', 'itemCount', 'sellerNames', 'sellerIds',
+          'subtotalUgx', 'deliveryFeeUgx', 'totalUgx', 'status', 'adminNote',
+          'createdAt', 'updatedAt'
+        ])
+        && incoming().buyerId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().adminNote == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().buyerId == existing().buyerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'adminNote', 'trackingRef', 'courierName', 'updatedAt'
+            ])
+          )
+          ||
+          (
+            request.auth.uid == existing().buyerId
+            && existing().status == 'pending'
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+          ||
+          (
+            request.auth.uid == existing().buyerId
+            && existing().status == 'dispatched'
+            && incoming().status == 'delivered'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    // Account-synced wishlists (strictly owner-only)
+    match /wishlists/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create, update: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && incoming().keys().hasAll(['productIds', 'updatedAt'])
+        && incoming().keys().hasOnly(['productIds', 'updatedAt'])
+        && isValidStringList(incoming().productIds, 100)
+        && incoming().updatedAt == request.time;
+      allow delete: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Product reviews (public read, signed-in create, author or admin delete)
+    match /reviews/{reviewId} {
+      allow get, list: if true;
+      allow create: if isVerifiedUser()
+        && isValidId(reviewId)
+        && incoming().keys().hasAll([
+          'productId', 'productTitle', 'buyerId', 'buyerName', 'rating', 'comment', 'createdAt'
+        ])
+        && incoming().keys().hasOnly([
+          'productId', 'productTitle', 'buyerId', 'buyerName', 'rating', 'comment', 'photoUrl', 'createdAt'
+        ])
+        && incoming().buyerId == request.auth.uid
+        && incoming().productId is string && incoming().productId.size() >= 1 && incoming().productId.size() <= 128
+        && incoming().productTitle is string && incoming().productTitle.size() >= 1 && incoming().productTitle.size() <= 120
+        && incoming().buyerName is string && incoming().buyerName.size() >= 1 && incoming().buyerName.size() <= 100
+        && incoming().rating is number && incoming().rating >= 1 && incoming().rating <= 5
+        && incoming().comment is string && incoming().comment.size() >= 2 && incoming().comment.size() <= 600
+        && (!('photoUrl' in incoming()) || isValidImageUrl(incoming().photoUrl))
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && (
+        existing().buyerId == request.auth.uid || isAdmin()
+      );
+    }
+
+    // Real-time buyer-to-seller messages (private to participants and admin)
+    match /messages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId) && (
+        (resource != null && request.auth.uid in existing().participants) || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        request.auth.uid in existing().participants || isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(messageId)
+        && incoming().keys().hasAll([
+          'threadId', 'participants', 'senderId', 'senderName',
+          'recipientId', 'recipientName', 'text', 'readBy', 'createdAt'
+        ])
+        && incoming().keys().hasOnly([
+          'threadId', 'participants', 'senderId', 'senderName',
+          'recipientId', 'recipientName', 'productId', 'productTitle',
+          'text', 'readBy', 'createdAt'
+        ])
+        && incoming().senderId == request.auth.uid
+        && incoming().participants is list
+        && incoming().participants.size() == 2
+        && request.auth.uid in incoming().participants
+        && incoming().recipientId in incoming().participants
+        && incoming().threadId is string && incoming().threadId.size() >= 3 && incoming().threadId.size() <= 200
+        && incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 100
+        && incoming().recipientName is string && incoming().recipientName.size() >= 1 && incoming().recipientName.size() <= 100
+        && incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1000
+        && isValidStringList(incoming().readBy, 2)
+        && request.auth.uid in incoming().readBy
+        && (!('productId' in incoming()) || (incoming().productId is string && incoming().productId.size() <= 128))
+        && (!('productTitle' in incoming()) || (incoming().productTitle is string && incoming().productTitle.size() <= 120))
+        && incoming().createdAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(messageId)
+        && request.auth.uid in existing().participants
+        && incoming().diff(existing()).affectedKeys().hasOnly(['readBy'])
+        && isValidStringList(incoming().readBy, 2);
+      allow delete: if isAdmin();
+    }
+
+    // Storefront settings (announcement banner: public read, admin-only write)
+    match /settings/{settingId} {
+      allow get: if settingId == 'announcement';
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && settingId == 'announcement'
+        && incoming().keys().hasAll(['enabled', 'message', 'tone', 'updatedAt'])
+        && incoming().keys().hasOnly(['enabled', 'message', 'tone', 'updatedAt'])
+        && incoming().enabled is bool
+        && incoming().message is string && incoming().message.size() <= 200
+        && incoming().tone in ['brand', 'orange', 'emerald']
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && settingId == 'announcement';
+    }
+
+    // Trusted admin lookup documents (read-only to clients)
+    match /admins/{adminId} {
+      allow get: if isVerifiedUser() && request.auth.uid == adminId;
+      allow list, create, update, delete: if false;
+    }
+  }
+}

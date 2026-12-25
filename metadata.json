@@ -1,0 +1,6 @@
+{
+  "name": "KISAKYE DIGITAL GADGETS",
+  "description": "Uganda's digital marketplace for electronics, fashion, furniture, vehicles, agriculture, beauty, and wholesale products in UGX — featuring complete seller registration and merchant storefront management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
