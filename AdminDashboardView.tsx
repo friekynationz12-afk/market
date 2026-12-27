@@ -52,24 +52,24 @@ import {
   SUBSCRIPTION_PLANS,
   TONE_CLASSES,
   TONE_OPTIONS,
-} from '../data/catalog';
+} from './src/data/catalog';
 import {
   fetchAdminPasscodeStatus,
   lockAdminPasscode,
   setupAdminPasscode,
   verifyAdminPasscode,
-} from '../lib/adminAuth';
-import { downloadCsv } from '../lib/csv';
-import { ADMIN_EMAIL, db, handleFirestoreError, OperationType } from '../lib/firebase';
+} from './src/lib/adminAuth';
+import { downloadCsv } from './src/lib/csv';
+import { ADMIN_EMAIL, db, handleFirestoreError, OperationType } from './src/lib/firebase';
 import {
   checkSsentezoStatus,
   fetchSsentezoBalance,
   fetchSsentezoDiagnostics,
   type SsentezoBalanceResult,
   type SsentezoDiagnosticsResult,
-} from '../lib/ssentezo';
-import { validateProductForm } from '../lib/validation';
-import { PhotoUploader } from './PhotoUploader';
+} from './src/lib/ssentezo';
+import { validateProductForm } from './src/lib/validation';
+import { PhotoUploader } from './src/components/PhotoUploader';
 import type {
   CardTone,
   CategorySlug,
@@ -84,7 +84,7 @@ import type {
   SellingMode,
   StoreAnnouncement,
   SubscriptionPlan,
-} from '../types/marketplace';
+} from './src/types/marketplace';
 
 interface AdminDashboardViewProps {
   adminUid: string;

@@ -24,7 +24,7 @@ export function PhotoUploader({
 
   const handleFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
-    const remaining = maxImages - images.length;
+    const remaining = Math.max(0, maxImages - images.length);
     if (remaining <= 0) {
       setError(`Maximum of ${maxImages} photos reached.`);
       return;
@@ -33,19 +33,34 @@ export function PhotoUploader({
     setError('');
     setProcessing(true);
     try {
-      const files = Array.from(fileList).slice(0, remaining);
+      const selectedFiles = Array.from(fileList);
       const nextUrls: string[] = [];
-      for (const file of files) {
-        const compressed = await compressImageFile(file, {
-          maxDimension: 720,
-          quality: 0.72,
-          maxDataUrlLength: 260000,
-        });
-        nextUrls.push(compressed);
+      const failures: string[] = [];
+      let skippedCount = 0;
+      for (const file of selectedFiles) {
+        if (nextUrls.length >= remaining) {
+          skippedCount += 1;
+          continue;
+        }
+        try {
+          const compressed = await compressImageFile(file, {
+            maxDimension: 720,
+            quality: 0.72,
+            maxDataUrlLength: 260000,
+          });
+          nextUrls.push(compressed);
+        } catch (err) {
+          failures.push(err instanceof Error ? err.message : 'Could not process image.');
+        }
       }
-      onChange([...images, ...nextUrls].slice(0, maxImages));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not process image.');
+      if (nextUrls.length > 0) onChange([...images, ...nextUrls].slice(0, maxImages));
+      setError(
+        failures.length > 0
+          ? `${failures.join(' ')}${skippedCount > 0 ? ` Extra files were skipped because the limit is ${maxImages} photos.` : ''}`
+          : skippedCount > 0
+            ? `Only ${remaining} photo(s) could be added.`
+            : '',
+      );
     } finally {
       setProcessing(false);
       if (galleryRef.current) galleryRef.current.value = '';
@@ -85,9 +100,10 @@ export function PhotoUploader({
             )}
             <button
               type="button"
+              disabled={processing}
               onClick={() => removeAt(i)}
               aria-label={`Remove photo ${i + 1}`}
-              className="absolute right-1 top-1 grid h-5 w-5 place-items-center rounded-full bg-slate-900/75 text-white transition hover:bg-rose-600"
+              className="absolute right-1 top-1 grid h-5 w-5 place-items-center rounded-full bg-slate-900/75 text-white transition hover:bg-rose-600 disabled:opacity-50"
             >
               <X className="size-3" />
             </button>
@@ -139,7 +155,11 @@ export function PhotoUploader({
         onChange={(e) => void handleFiles(e.target.files)}
       />
 
-      {error && <p className="mt-1.5 text-xs font-medium text-rose-600">{error}</p>}
+      {error && (
+        <p role="alert" className="mt-1.5 text-xs font-medium text-rose-600">
+          {error}
+        </p>
+      )}
     </div>
   );
 }
