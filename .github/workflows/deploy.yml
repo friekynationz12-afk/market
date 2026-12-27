@@ -29,6 +29,8 @@ jobs:
         run: npm install --legacy-peer-deps
 
       - name: Build website
+        env:
+          VITE_API_BASE_URL: https://api.kisakyemarket.online
         run: npm run build
 
       - name: Upload website

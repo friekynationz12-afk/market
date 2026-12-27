@@ -1,4 +1,5 @@
 import { auth } from './firebase';
+import { apiUrl, readApiResponse } from './api';
 import type { SubscriptionPlan } from '../types/marketplace';
 
 export interface SsentezoDepositResult {
@@ -52,11 +53,11 @@ async function getBearerHeaders(): Promise<Record<string, string>> {
 }
 
 export async function fetchSsentezoConfig(): Promise<{ configured: boolean }> {
-  const resp = await fetch('/api/ssentezo/config');
+  const resp = await fetch(apiUrl('/api/ssentezo/config'));
   if (!resp.ok) {
     return { configured: false };
   }
-  const data = (await resp.json()) as { configured?: boolean };
+  const data = await readApiResponse<{ configured?: boolean }>(resp);
   return { configured: Boolean(data.configured) };
 }
 
@@ -66,14 +67,14 @@ export async function initiateSsentezoDeposit(input: {
   sellerShopName: string;
 }): Promise<SsentezoDepositResult> {
   const headers = await getBearerHeaders();
-  const resp = await fetch('/api/ssentezo/deposit', {
+  const resp = await fetch(apiUrl('/api/ssentezo/deposit'), {
     method: 'POST',
     headers,
     body: JSON.stringify(input),
   });
-  const data = (await resp.json().catch(() => ({}))) as SsentezoDepositResult & {
+  const data = await readApiResponse<SsentezoDepositResult & {
     error?: string;
-  };
+  }>(resp);
   if (!resp.ok) {
     throw new Error(data.error || 'Could not start Ssentezo payment prompt.');
   }
@@ -85,16 +86,16 @@ export async function checkSsentezoStatus(
 ): Promise<SsentezoStatusResult> {
   const headers = await getBearerHeaders();
   const resp = await fetch(
-    `/api/ssentezo/status/${encodeURIComponent(externalReference)}`,
+    apiUrl(`/api/ssentezo/status/${encodeURIComponent(externalReference)}`),
     {
       method: 'POST',
       headers,
       body: JSON.stringify({}),
     },
   );
-  const data = (await resp.json().catch(() => ({}))) as SsentezoStatusResult & {
+  const data = await readApiResponse<SsentezoStatusResult & {
     error?: string;
-  };
+  }>(resp);
   if (!resp.ok) {
     throw new Error(data.error || 'Could not check Ssentezo transaction status.');
   }
@@ -103,11 +104,11 @@ export async function checkSsentezoStatus(
 
 export async function fetchSsentezoBalance(): Promise<SsentezoBalanceResult> {
   const headers = await getBearerHeaders();
-  const resp = await fetch('/api/ssentezo/balance', {
+  const resp = await fetch(apiUrl('/api/ssentezo/balance'), {
     method: 'GET',
     headers,
   });
-  const data = (await resp.json().catch(() => ({}))) as SsentezoBalanceResult;
+  const data = await readApiResponse<SsentezoBalanceResult>(resp);
   if (!resp.ok) {
     return { configured: true, error: data.error || 'Unable to load wallet balance.' };
   }
@@ -125,13 +126,13 @@ export interface SsentezoDiagnosticsResult {
 
 export async function fetchSsentezoDiagnostics(): Promise<SsentezoDiagnosticsResult> {
   const headers = await getBearerHeaders();
-  const resp = await fetch('/api/ssentezo/diagnostics', {
+  const resp = await fetch(apiUrl('/api/ssentezo/diagnostics'), {
     method: 'GET',
     headers,
   });
-  const data = (await resp.json().catch(() => ({}))) as Partial<SsentezoDiagnosticsResult> & {
+  const data = await readApiResponse<Partial<SsentezoDiagnosticsResult> & {
     error?: string;
-  };
+  }>(resp);
   if (!resp.ok) {
     throw new Error(data.error || 'Could not run Ssentezo diagnostics.');
   }

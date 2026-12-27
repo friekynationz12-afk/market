@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: kisakye-market-api
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev --legacy-peer-deps && npm run build
+    startCommand: npx tsx server.ts
+    healthCheckPath: /api/ssentezo/config
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ALLOWED_ORIGINS
+        value: https://kisakyemarket.online
+      - key: APP_URL
+        value: https://api.kisakyemarket.online
+      - key: ADMIN_PASSCODE
+        sync: false
