@@ -1,0 +1,3 @@
+# kisakye-market ssentezo decisions
+KISAKYE MARKET (Ugandan marketplace, dark blue #073b74 + orange #ff7900). Owner HAS a Ssentezo merchant account → live Mobile Money integration intended once credentials are added in Settings → Secrets. Owner agreed to realistic sample products, generated product images, and guest browsing (sign in only to wishlist-sync/message/order). Image generation failed ("balance is empty") so images are null/emoji placeholders. Milestone 1 (storefront + cart) built; next: buyer sign-in + checkout/orders, then seller accounts + subscriptions + Ssentezo, messaging, admin, notifications.
+
