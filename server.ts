@@ -455,34 +455,6 @@ function recordWebhookEventId(eventId: string): boolean {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  const allowedOrigins = new Set(
-    (process.env.ALLOWED_ORIGINS || 'https://kisakyemarket.online')
-      .split(',')
-      .map((origin) => origin.trim().replace(/\/+$/, ''))
-      .filter(Boolean),
-  );
-
-  app.use((req: Request, res: Response, next: NextFunction) => {
-    const origin = req.headers.origin;
-    if (origin && allowedOrigins.has(origin.replace(/\/+$/, ''))) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader(
-        'Access-Control-Allow-Headers',
-        'Authorization, Content-Type, X-Admin-Unlock',
-      );
-    }
-    if (req.method === 'OPTIONS') {
-      if (!origin || !allowedOrigins.has(origin.replace(/\/+$/, ''))) {
-        res.sendStatus(403);
-        return;
-      }
-      res.sendStatus(204);
-      return;
-    }
-    next();
-  });
 
   // Webhook route MUST receive raw body for HMAC-SHA256 verification
   app.post(
