@@ -53,9 +53,7 @@ export function ProductModal({
   onSignIn,
   onClose,
 }: ProductModalProps) {
-  const minOrderQty = Math.max(1, product.minOrderQty || 1);
-  const canPurchase = product.stockQty >= minOrderQty;
-  const [qty, setQty] = useState(Math.min(minOrderQty, Math.max(1, product.stockQty)));
+  const [qty, setQty] = useState(Math.max(1, product.minOrderQty || 1));
   const [activeImgIdx, setActiveImgIdx] = useState(0);
   const [reviews, setReviews] = useState<ProductReview[]>([]);
   const [loadingReviews, setLoadingReviews] = useState(true);
@@ -72,7 +70,7 @@ export function ProductModal({
 
   useEffect(() => {
     setActiveImgIdx(0);
-    setQty(Math.min(minOrderQty, Math.max(1, product.stockQty)));
+    setQty(Math.max(1, product.minOrderQty || 1));
     let alive = true;
     const fetchReviews = async () => {
       setLoadingReviews(true);
@@ -104,7 +102,7 @@ export function ProductModal({
     return () => {
       alive = false;
     };
-  }, [product.id, product.minOrderQty, product.stockQty]);
+  }, [product.id, product.minOrderQty]);
 
   const avgRating =
     reviews.length > 0
@@ -297,9 +295,8 @@ export function ProductModal({
                   <button
                     type="button"
                     aria-label="Decrease quantity"
-                    disabled={qty <= minOrderQty || !canPurchase}
-                    onClick={() => setQty((q) => Math.max(minOrderQty, q - 1))}
-                    className="grid h-8 w-8 place-items-center rounded-lg bg-white text-slate-700 transition hover:bg-slate-50 disabled:opacity-40"
+                    onClick={() => setQty((q) => Math.max(Math.max(1, product.minOrderQty || 1), q - 1))}
+                    className="grid h-8 w-8 place-items-center rounded-lg bg-white text-slate-700 transition hover:bg-slate-50"
                   >
                     <Minus className="size-4" />
                   </button>
@@ -309,9 +306,8 @@ export function ProductModal({
                   <button
                     type="button"
                     aria-label="Increase quantity"
-                    disabled={!canPurchase || qty >= product.stockQty}
-                    onClick={() => setQty((q) => Math.min(product.stockQty, q + 1))}
-                    className="grid h-8 w-8 place-items-center rounded-lg bg-white text-slate-700 transition hover:bg-slate-50 disabled:opacity-40"
+                    onClick={() => setQty((q) => Math.min(Math.max(1, product.stockQty || 50), q + 1))}
+                    className="grid h-8 w-8 place-items-center rounded-lg bg-white text-slate-700 transition hover:bg-slate-50"
                   >
                     <Plus className="size-4" />
                   </button>
@@ -325,7 +321,7 @@ export function ProductModal({
                     onAddToCart(product, qty);
                     onClose();
                   }}
-                  disabled={!canPurchase}
+                  disabled={product.stockQty <= 0}
                   className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-brand-orange px-4 text-xs font-bold text-white transition hover:bg-brand-orange-dark disabled:opacity-50"
                 >
                   <ShoppingCart className="size-4" />
@@ -342,7 +338,7 @@ export function ProductModal({
               </div>
               <button
                 type="button"
-                disabled={!canPurchase}
+                disabled={product.stockQty <= 0}
                 onClick={() => {
                   onBuyNow(product, qty);
                   onClose();

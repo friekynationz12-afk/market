@@ -12,7 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { formatUgx, SUBSCRIPTION_PAY_PHONE_DISPLAY } from '../data/catalog';
-import { db } from '../lib/firebase';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type { Order, OrderStatus } from '../types/marketplace';
 
 interface MyOrdersViewProps {
@@ -92,7 +92,6 @@ export function MyOrdersView({
   const [filter, setFilter] = useState<'all' | OrderStatus>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState('');
 
   const filtered = useMemo(() => {
     if (filter === 'all') return orders;
@@ -107,7 +106,6 @@ export function MyOrdersView({
     }
     setConfirmCancelId(null);
     setBusyId(order.id);
-    setActionError('');
     try {
       await updateDoc(doc(db, 'orders', order.id), {
         status: 'cancelled',
@@ -115,8 +113,7 @@ export function MyOrdersView({
       });
       onOrdersChanged();
     } catch (error) {
-      setActionError('Could not cancel this order. Please refresh and try again.');
-      console.error(`Unable to cancel order ${order.id}.`, error);
+      handleFirestoreError(error, OperationType.UPDATE, `orders/${order.id}`);
     } finally {
       setBusyId(null);
     }
@@ -124,7 +121,6 @@ export function MyOrdersView({
 
   const handleConfirmDelivery = async (order: Order) => {
     setBusyId(order.id);
-    setActionError('');
     try {
       await updateDoc(doc(db, 'orders', order.id), {
         status: 'delivered',
@@ -132,8 +128,7 @@ export function MyOrdersView({
       });
       onOrdersChanged();
     } catch (error) {
-      setActionError('Could not confirm delivery. Please refresh and try again.');
-      console.error(`Unable to confirm delivery for order ${order.id}.`, error);
+      handleFirestoreError(error, OperationType.UPDATE, `orders/${order.id}`);
     } finally {
       setBusyId(null);
     }
@@ -186,15 +181,6 @@ export function MyOrdersView({
           )}
         </div>
       </div>
-
-      {actionError && (
-        <p
-          role="alert"
-          className="mt-4 rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-700 ring-1 ring-rose-200"
-        >
-          {actionError}
-        </p>
-      )}
 
       {loading ? (
         <div className="mt-6 rounded-2xl bg-white p-10 text-center text-sm text-slate-500 ring-1 ring-slate-200">

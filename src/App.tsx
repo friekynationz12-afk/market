@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   collection,
@@ -24,6 +24,7 @@ import {
   Truck,
 } from 'lucide-react';
 import { AccountView } from './components/AccountView';
+import { AdminDashboardView } from './components/AdminDashboardView';
 import { BottomNav } from './components/BottomNav';
 import { CartView } from './components/CartView';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -65,11 +66,6 @@ import type {
 
 const WISHLIST_KEY = 'kisakye_wishlist_v1';
 const CART_KEY = 'kisakye_cart_v1';
-const AdminDashboardView = lazy(() =>
-  import('./components/AdminDashboardView').then(({ AdminDashboardView }) => ({
-    default: AdminDashboardView,
-  })),
-);
 
 function MarketplaceApp() {
   const [view, setView] = useState<AppView>('home');
@@ -448,28 +444,16 @@ function MarketplaceApp() {
   };
 
   const addToCart = (product: Product, qty = 1) => {
-    const existing = cart.find((i) => i.productId === product.id);
-    const addQty = Math.max(1, Math.floor(qty));
-    const nextQty = existing
-      ? existing.quantity + addQty
-      : Math.max(addQty, Math.floor(product.minOrderQty || 1));
-    if (!product.active || product.stockQty < nextQty) {
-      showToast(
-        product.stockQty > 0
-          ? `Only ${product.stockQty} unit(s) of ${product.title} are available.`
-          : `${product.title} is out of stock.`,
-      );
-      return;
-    }
     setCart((prev) => {
+      const existing = prev.find((i) => i.productId === product.id);
       if (existing) {
         return prev.map((i) =>
-          i.productId === product.id ? { ...i, quantity: nextQty } : i,
+          i.productId === product.id ? { ...i, quantity: i.quantity + qty } : i,
         );
       }
-      return [...prev, { productId: product.id, quantity: nextQty }];
+      return [...prev, { productId: product.id, quantity: qty }];
     });
-    if (product.active && product.stockQty > 0) showToast(`Added ${product.title} to cart`);
+    showToast(`Added ${product.title} to cart`);
   };
 
   const updateCartQty = (productId: string, qty: number) => {
@@ -477,20 +461,7 @@ function MarketplaceApp() {
       setCart((prev) => prev.filter((i) => i.productId !== productId));
       return;
     }
-    const product = allProducts.find((item) => item.id === productId);
-    if (!product || !product.active) return;
-    const normalizedQty = Math.floor(qty);
-    if (normalizedQty > product.stockQty) {
-      showToast(`Only ${product.stockQty} unit(s) of ${product.title} are available.`);
-      return;
-    }
-    if (normalizedQty < Math.max(1, product.minOrderQty || 1)) {
-      showToast(`Minimum order for ${product.title} is ${product.minOrderQty || 1}.`);
-      return;
-    }
-    setCart((prev) =>
-      prev.map((i) => (i.productId === productId ? { ...i, quantity: normalizedQty } : i)),
-    );
+    setCart((prev) => prev.map((i) => (i.productId === productId ? { ...i, quantity: qty } : i)));
   };
 
   const navigate = (next: AppView) => {
@@ -1068,23 +1039,15 @@ function MarketplaceApp() {
         )}
 
         {view === 'admin-dashboard' && isAdmin && (
-          <Suspense
-            fallback={
-              <div className="mx-auto max-w-xl px-4 py-14 text-center text-sm text-slate-500">
-                Loading admin dashboard…
-              </div>
-            }
-          >
-            <AdminDashboardView
-              adminUid={user?.uid || ''}
-              onBack={() => navigate('account')}
-              onDataChanged={() => {
-                void loadLiveProducts();
-                void loadAnnouncement();
-                if (user) void loadSellerData(user.uid);
-              }}
-            />
-          </Suspense>
+          <AdminDashboardView
+            adminUid={user?.uid || ''}
+            onBack={() => navigate('account')}
+            onDataChanged={() => {
+              void loadLiveProducts();
+              void loadAnnouncement();
+              if (user) void loadSellerData(user.uid);
+            }}
+          />
         )}
       </main>
 

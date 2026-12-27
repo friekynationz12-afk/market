@@ -107,13 +107,8 @@ export function ProductCard({
           <button
             type="button"
             onClick={() => onAddToCart(product)}
-            disabled={product.stockQty < Math.max(1, product.minOrderQty || 1)}
-            aria-label={
-              product.stockQty < Math.max(1, product.minOrderQty || 1)
-                ? `${product.title} is out of stock`
-                : `Add ${product.title} to cart`
-            }
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-brand-orange text-white transition hover:bg-brand-orange-dark active:scale-90 disabled:cursor-not-allowed disabled:bg-slate-300"
+            aria-label={`Add ${product.title} to cart`}
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-brand-orange text-white transition hover:bg-brand-orange-dark active:scale-90"
           >
             <Plus className="size-4" strokeWidth={2.6} />
           </button>

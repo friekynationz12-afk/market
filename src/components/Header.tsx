@@ -157,13 +157,10 @@ export function Header({
             <button
               type="button"
               onClick={() => onNavigate(sellerProfile ? 'seller-hub' : 'seller-register')}
-              aria-label={sellerProfile ? 'Open Seller Hub' : 'Sell on Kisakye'}
-              className="inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-brand-orange px-3 text-xs font-semibold text-white transition hover:bg-brand-orange-dark active:scale-95 sm:px-4 sm:text-sm"
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-brand-orange px-3.5 text-xs font-semibold text-white transition hover:bg-brand-orange-dark active:scale-95 sm:px-4 sm:text-sm"
             >
               <Store className="size-4" aria-hidden="true" />
-              <span className="hidden min-[380px]:inline">
-                {sellerProfile ? 'Seller Hub' : 'Sell on Kisakye'}
-              </span>
+              <span>{sellerProfile ? 'Seller Hub' : 'Sell on Kisakye'}</span>
             </button>
 
             <button
