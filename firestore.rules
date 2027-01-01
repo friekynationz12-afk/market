@@ -46,7 +46,11 @@ service cloud.firestore {
     }
 
     function isValidStringList(arr, maxLen) {
-      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+      return arr is list && arr.size() <= maxLen
+        && (arr.size() < 1 || (arr[0] is string && arr[0].size() <= 128))
+        && (arr.size() < 2 || (arr[1] is string && arr[1].size() <= 128))
+        && (arr.size() < 3 || (arr[2] is string && arr[2].size() <= 128))
+        && (arr.size() < 4 || (arr[3] is string && arr[3].size() <= 128));
     }
 
     function isValidImageUrl(url) {
@@ -67,7 +71,7 @@ service cloud.firestore {
     function isValidPlanFee(plan, amount, days) {
       return (plan == 'daily' && amount == 1000 && days == 1)
         || (plan == 'weekly' && amount == 2500 && days == 7)
-        || (plan == 'monthly' && amount == 5000 && days == 30);
+        || (plan == 'monthly' && (amount == 4500 || amount == 5000) && days == 30);
     }
 
     function sellerHasActiveSub(sellerId) {
@@ -105,8 +109,99 @@ service cloud.firestore {
         && (!('subscriptionPlan' in data) || data.subscriptionPlan in ['none', 'daily', 'weekly', 'monthly'])
         && (!('subscriptionStatus' in data) || data.subscriptionStatus in ['none', 'pending', 'active', 'expired'])
         && (!('subscriptionExpiresAtMs' in data) || (data.subscriptionExpiresAtMs is number && data.subscriptionExpiresAtMs >= 0))
+        && (!('lastVoucherCode' in data) || (data.lastVoucherCode is string && data.lastVoucherCode.size() <= 32 && data.lastVoucherCode.matches('^(KDG-[A-Z0-9]{4}-[A-Z0-9]{4})?$')))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidVoucherCode(code) {
+      return code is string
+        && code.size() == 13
+        && code.matches('^KDG-[A-Z0-9]{4}-[A-Z0-9]{4}$');
+    }
+
+    function isValidVoucher(data) {
+      return isValidVoucherCode(data.code)
+        && data.plan in ['daily', 'weekly', 'monthly']
+        && data.amountUgx is number
+        && data.durationDays is number
+        && isValidPlanFee(data.plan, data.amountUgx, data.durationDays)
+        && data.note is string && data.note.size() <= 120
+        && data.used is bool
+        && data.redeemedBy is string && data.redeemedBy.size() <= 128
+        && data.redeemedShopName is string && data.redeemedShopName.size() <= 80
+        && data.redeemedAtMs is number && data.redeemedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVoucherSellerRedeem(sellerId) {
+      return request.auth.uid == sellerId
+        && 'lastVoucherCode' in incoming()
+        && isValidVoucherCode(incoming().lastVoucherCode)
+        && isValidVoucherSellerRedeemInner(incoming().lastVoucherCode);
+    }
+
+    function isValidVoucherSellerRedeemInner(vCode) {
+      let vBefore = get(/databases/$(database)/documents/vouchers/$(vCode)).data;
+      let vAfter = getAfter(/databases/$(database)/documents/vouchers/$(vCode)).data;
+      let baseMs = (
+        'subscriptionStatus' in existing()
+        && existing().subscriptionStatus == 'active'
+        && 'subscriptionExpiresAtMs' in existing()
+        && existing().subscriptionExpiresAtMs is number
+        && existing().subscriptionExpiresAtMs > request.time.toMillis()
+      ) ? existing().subscriptionExpiresAtMs : request.time.toMillis();
+      let durationMs = vBefore.durationDays * 86400000;
+      return vBefore.used == false
+        && vAfter.used == true
+        && vAfter.redeemedBy == request.auth.uid
+        && incoming().subscriptionStatus == 'active'
+        && incoming().subscriptionPlan == vBefore.plan
+        && incoming().subscriptionExpiresAtMs >= request.time.toMillis() + durationMs - 300000
+        && incoming().subscriptionExpiresAtMs <= baseMs + durationMs + 300000
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'subscriptionPlan', 'subscriptionStatus', 'subscriptionExpiresAtMs', 'lastVoucherCode', 'updatedAt'
+        ]);
+    }
+
+    function isValidVoucherSubCreate() {
+      let vCode = incoming().paymentRef;
+      let vBefore = get(/databases/$(database)/documents/vouchers/$(vCode)).data;
+      let vAfter = getAfter(/databases/$(database)/documents/vouchers/$(vCode)).data;
+      return incoming().ownerId == request.auth.uid
+        && incoming().status == 'active'
+        && isValidVoucherCode(vCode)
+        && vBefore.used == false
+        && vAfter.used == true
+        && vAfter.redeemedBy == request.auth.uid
+        && incoming().plan == vBefore.plan
+        && incoming().amountUgx == vBefore.amountUgx
+        && incoming().durationDays == vBefore.durationDays
+        && incoming().expiresAtMs > request.time.toMillis()
+        && exists(/databases/$(database)/documents/sellers/$(request.auth.uid))
+        && incoming().expiresAtMs == getAfter(/databases/$(database)/documents/sellers/$(request.auth.uid)).data.subscriptionExpiresAtMs;
+    }
+
+    function isValidVoucherRedeemUpdate(code) {
+      let sAfter = getAfter(/databases/$(database)/documents/sellers/$(request.auth.uid)).data;
+      return isValidVoucherCode(code)
+        && existing().used == false
+        && incoming().used == true
+        && incoming().redeemedBy == request.auth.uid
+        && incoming().redeemedShopName is string
+        && incoming().redeemedShopName.size() >= 2
+        && incoming().redeemedShopName.size() <= 80
+        && incoming().redeemedAtMs is number
+        && incoming().redeemedAtMs >= request.time.toMillis() - 300000
+        && incoming().redeemedAtMs <= request.time.toMillis() + 300000
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'used', 'redeemedBy', 'redeemedShopName', 'redeemedAtMs', 'updatedAt'
+        ])
+        && exists(/databases/$(database)/documents/sellers/$(request.auth.uid))
+        && sAfter.subscriptionStatus == 'active'
+        && sAfter.subscriptionPlan == existing().plan
+        && sAfter.lastVoucherCode == code;
     }
 
     function isValidSellerVerification(data) {
@@ -186,6 +281,7 @@ service cloud.firestore {
         && data.buyerName is string && data.buyerName.size() >= 2 && data.buyerName.size() <= 120
         && data.buyerPhone is string && data.buyerPhone.size() >= 9 && data.buyerPhone.size() <= 20
         && data.buyerPhone.matches('^(\\+256|0)7[0-9]{8}$')
+        && (!('buyerEmail' in data) || (data.buyerEmail is string && data.buyerEmail.size() <= 160 && data.buyerEmail.matches('^([^\\s@]+@[^\\s@]+\\.[^\\s@]+)?$')))
         && data.deliveryAddress is string && data.deliveryAddress.size() >= 4 && data.deliveryAddress.size() <= 200
         && data.paymentMethod in ['mobile_money', 'cash_on_delivery']
         && data.itemsSummary is string && data.itemsSummary.size() >= 2 && data.itemsSummary.size() <= 1000
@@ -259,7 +355,7 @@ service cloud.firestore {
               'fulfillmentOptions', 'dispatchTime', 'nationwideDelivery',
               'logoUrl', 'coverUrl',
               'status', 'reviewNote', 'subscriptionPlan', 'subscriptionStatus',
-              'subscriptionExpiresAtMs', 'updatedAt'
+              'subscriptionExpiresAtMs', 'lastVoucherCode', 'updatedAt'
             ])
           )
           ||
@@ -288,6 +384,8 @@ service cloud.firestore {
               'logoUrl', 'coverUrl', 'status', 'updatedAt'
             ])
           )
+          ||
+          isValidVoucherSellerRedeem(sellerId)
         );
 
       allow delete: if isAdmin();
@@ -380,6 +478,8 @@ service cloud.firestore {
             && incoming().expiresAtMs > request.time.toMillis()
             && exists(/databases/$(database)/documents/sellers/$(incoming().ownerId))
           )
+          ||
+          isValidVoucherSubCreate()
         );
 
       allow update: if isAdmin()
@@ -485,7 +585,7 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && incoming().keys().hasOnly([
-          'orderNumber', 'buyerId', 'buyerName', 'buyerPhone', 'deliveryAddress',
+          'orderNumber', 'buyerId', 'buyerName', 'buyerPhone', 'buyerEmail', 'deliveryAddress',
           'paymentMethod', 'itemsSummary', 'itemCount', 'sellerNames', 'sellerIds',
           'subtotalUgx', 'deliveryFeeUgx', 'totalUgx', 'status', 'adminNote',
           'createdAt', 'updatedAt'
@@ -608,19 +708,121 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Storefront settings (announcement banner: public read, admin-only write)
+    // Storefront settings (announcement banner public read; emailNotifications admin-only)
     match /settings/{settingId} {
-      allow get: if settingId == 'announcement';
+      allow get: if settingId == 'announcement' || (settingId == 'emailNotifications' && isAdmin());
       allow list: if false;
-      allow create, update: if isAdmin()
-        && settingId == 'announcement'
-        && incoming().keys().hasAll(['enabled', 'message', 'tone', 'updatedAt'])
-        && incoming().keys().hasOnly(['enabled', 'message', 'tone', 'updatedAt'])
-        && incoming().enabled is bool
-        && incoming().message is string && incoming().message.size() <= 200
-        && incoming().tone in ['brand', 'orange', 'emerald']
+      allow create, update: if isAdmin() && (
+        (
+          settingId == 'announcement'
+          && incoming().keys().hasAll(['enabled', 'message', 'tone', 'updatedAt'])
+          && incoming().keys().hasOnly(['enabled', 'message', 'tone', 'updatedAt'])
+          && incoming().enabled is bool
+          && incoming().message is string && incoming().message.size() <= 200
+          && incoming().tone in ['brand', 'orange', 'emerald']
+          && incoming().updatedAt == request.time
+        )
+        ||
+        (
+          settingId == 'emailNotifications'
+          && incoming().keys().hasAll([
+            'nonEssentialEnabled', 'newBuyerAlerts', 'newSellerAlerts',
+            'newOrderAlerts', 'paymentAlerts', 'suspiciousActivityAlerts',
+            'complaintAlerts', 'updatedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'nonEssentialEnabled', 'newBuyerAlerts', 'newSellerAlerts',
+            'newOrderAlerts', 'paymentAlerts', 'suspiciousActivityAlerts',
+            'complaintAlerts', 'updatedAt'
+          ])
+          && incoming().nonEssentialEnabled is bool
+          && incoming().newBuyerAlerts is bool
+          && incoming().newSellerAlerts is bool
+          && incoming().newOrderAlerts is bool
+          && incoming().paymentAlerts is bool
+          && incoming().suspiciousActivityAlerts is bool
+          && incoming().complaintAlerts is bool
+          && incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isAdmin() && settingId in ['announcement', 'emailNotifications'];
+    }
+
+    // Per-user email notification preferences (essential transaction & security alerts cannot be disabled)
+    match /notificationPreferences/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if false;
+      allow create, update: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && incoming().keys().hasAll([
+          'promotionalEmails', 'marketingNewsletters',
+          'orderNotifications', 'paymentConfirmations', 'securityNotifications',
+          'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'promotionalEmails', 'marketingNewsletters',
+          'orderNotifications', 'paymentConfirmations', 'securityNotifications',
+          'updatedAt'
+        ])
+        && incoming().promotionalEmails is bool
+        && incoming().marketingNewsletters is bool
+        && incoming().orderNotifications == true
+        && incoming().paymentConfirmations == true
+        && incoming().securityNotifications == true
         && incoming().updatedAt == request.time;
-      allow delete: if isAdmin() && settingId == 'announcement';
+      allow delete: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    // One-time subscription activation vouchers (admin-managed, atomic seller redemption)
+    match /vouchers/{code} {
+      allow get: if isValidId(code) && (
+        isAdmin() || (isVerifiedUser() && isValidVoucherCode(code))
+      );
+
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(code)
+        && isValidVoucherCode(code)
+        && isValidVoucher(incoming())
+        && incoming().code == code
+        && incoming().keys().hasAll([
+          'code', 'plan', 'amountUgx', 'durationDays', 'note',
+          'used', 'redeemedBy', 'redeemedShopName', 'redeemedAtMs',
+          'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'code', 'plan', 'amountUgx', 'durationDays', 'note',
+          'used', 'redeemedBy', 'redeemedShopName', 'redeemedAtMs',
+          'createdAt', 'updatedAt'
+        ])
+        && incoming().used == false
+        && incoming().redeemedBy == ''
+        && incoming().redeemedShopName == ''
+        && incoming().redeemedAtMs == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(code)
+        && isValidVoucher(incoming())
+        && incoming().code == existing().code
+        && incoming().plan == existing().plan
+        && incoming().amountUgx == existing().amountUgx
+        && incoming().durationDays == existing().durationDays
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['note', 'updatedAt'])
+          )
+          ||
+          isValidVoucherRedeemUpdate(code)
+        );
+
+      allow delete: if isAdmin();
     }
 
     // Trusted admin lookup documents (read-only to clients)

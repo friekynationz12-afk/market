@@ -1,74 +1,45 @@
 <!doctype html>
 <html lang="en">
-	<head>
-		<meta charset="utf-8" />
-		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-		<meta name="theme-color" content="#073b74" />
-		<link rel="manifest" href="./manifest.webmanifest" />
-		<link rel="icon" href="./icons/icon-192.png" />
-		<meta name="text-scale" content="scale" />
-		<link href="./_app/immutable/entry/start.BTik11tZ.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/I8HNNONI.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/Cvv9I8bo.js" rel="modulepreload">
-		<link href="./_app/immutable/entry/app.CTmNy-BB.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/xihTtKlq.js" rel="modulepreload">
-		<link href="./_app/immutable/nodes/0.CH0LSZ0M.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/BPeZljGH.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/BKsKM8Uj.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/CzPeSlYd.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/C_W3n2zF.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/C9Z-yx462.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/D91A9MS_2.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/DXHW_YJ_2.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/DLNCYeUE2.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/BWpXvj1q2.js" rel="modulepreload">
-		<link href="./_app/immutable/nodes/2.CCQKIeI7.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/CEnS1Kxe.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/C5u3hl4A.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/VO62OVsc.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/DJnUX5uK.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/BzzU1E5O.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/1xgvISw0.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/Cv42T1aI.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/C_dvDWvx.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/gcC9PKWD.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/BvZf94dp2.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/EXsnJda92.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/CXMRbJ4u2.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/BXfdLFqS2.js" rel="modulepreload">
-		
-		<link href="./_app/immutable/assets/0.DzRFEWLK.css" rel="stylesheet">
-	</head>
-	<body data-sveltekit-preload-data="hover">
-		<div style="display: contents">
-			<script>
-				{
-					__sveltekit_1wzz4e4 = {
-						base: new URL(".", location).pathname.slice(0, -1)
-					};
-
-					const element = document.currentScript.parentElement;
-
-					Promise.all([
-						import("./_app/immutable/entry/start.BTik11tZ.js"),
-						import("./_app/immutable/entry/app.CTmNy-BB.js")
-					]).then(([kit, app]) => {
-						kit.start(app, element);
-					});
-
-					if ('serviceWorker' in navigator) {
-						const script_url = './service-worker.js';
-						const policy = globalThis?.window?.trustedTypes?.createPolicy(
-							'sveltekit-trusted-url',
-							{ createScriptURL(url) { return url; } }
-						);
-						const sanitised = policy?.createScriptURL(script_url) ?? script_url;
-						addEventListener('load', function () {
-							navigator.serviceWorker.register(sanitised);
-						});
-					}
-				}
-			</script>
-		</div>
-	</body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#073b74" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Kisakye" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/pwa-512x512.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <title>KISAKYE DIGITAL GADGETS — Your Marketplace, Your Opportunity</title>
+    <meta
+      name="description"
+      content="Uganda's digital marketplace for electronics, fashion, furniture, vehicles, agriculture, beauty, and wholesale products in UGX — featuring complete seller registration and merchant storefront management."
+    />
+    <meta property="og:title" content="KISAKYE DIGITAL GADGETS" />
+    <meta
+      property="og:description"
+      content="Uganda's digital marketplace for electronics, fashion, furniture, vehicles, agriculture, beauty, and wholesale products in UGX — featuring complete seller registration and merchant storefront management."
+    />
+    <meta property="og:type" content="website" />
+    <meta
+      property="og:image"
+      content="/assets/aistudio/file_000000002f0481f58c4b74168f9528ee_d3d1ad30.png"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:image"
+      content="/assets/aistudio/file_000000002f0481f58c4b74168f9528ee_d3d1ad30.png"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body class="bg-slate-50 text-slate-900 antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
 </html>

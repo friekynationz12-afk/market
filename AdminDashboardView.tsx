@@ -16,8 +16,10 @@ import {
 import {
   AlertTriangle,
   ArrowLeft,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   CreditCard,
   Download,
   Edit3,
@@ -25,6 +27,7 @@ import {
   EyeOff,
   LayoutDashboard,
   Lock,
+  Mail,
   Megaphone,
   Package,
   Plus,
@@ -35,6 +38,7 @@ import {
   ShoppingBag,
   Star,
   Store,
+  Ticket,
   Trash2,
   Truck,
   X,
@@ -52,25 +56,55 @@ import {
   SUBSCRIPTION_PLANS,
   TONE_CLASSES,
   TONE_OPTIONS,
-} from './src/data/catalog';
+} from '../data/catalog';
 import {
   fetchAdminPasscodeStatus,
+  fetchAdminSecurityOverview,
   lockAdminPasscode,
+  PasscodeRequiredError,
   setupAdminPasscode,
   verifyAdminPasscode,
-} from './src/lib/adminAuth';
-import { downloadCsv } from './src/lib/csv';
-import { ADMIN_EMAIL, db, handleFirestoreError, OperationType } from './src/lib/firebase';
+  type AdminSecurityOverview,
+} from '../lib/adminAuth';
+import { downloadCsv } from '../lib/csv';
+import { ADMIN_EMAIL, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  fetchMomoReceipts,
+  type MomoReceiptsResponse,
+} from '../lib/momoSync';
+import {
+  DEFAULT_ADMIN_EMAIL_SETTINGS,
+  fetchEmailLogs,
+  loadAdminEmailSettingsDoc,
+  runRenewalReminders,
+  saveAdminEmailSettingsDoc,
+  saveAdminEmailSettingsToServer,
+  sendSellerAlertEmail,
+  sendSellerStatusEmail,
+  sendTestEmail,
+  type EmailLogsResponse,
+} from '../lib/emailClient';
+import { sendOrderConfirmationEmail, type OrderEmailEvent } from '../lib/orderEmail';
+import {
+  fetchPesapalDiagnostics,
+  type PesapalDiagnosticsResult,
+} from '../lib/pesapal';
 import {
   checkSsentezoStatus,
   fetchSsentezoBalance,
   fetchSsentezoDiagnostics,
   type SsentezoBalanceResult,
   type SsentezoDiagnosticsResult,
-} from './src/lib/ssentezo';
-import { validateProductForm } from './src/lib/validation';
-import { PhotoUploader } from './src/components/PhotoUploader';
+} from '../lib/ssentezo';
+import { validateProductForm } from '../lib/validation';
+import {
+  createVouchersBatch,
+  deleteVoucherByCode,
+  listAllVouchers,
+} from '../lib/vouchers';
+import { PhotoUploader } from './PhotoUploader';
 import type {
+  AdminEmailSettings,
   CardTone,
   CategorySlug,
   Order,
@@ -84,7 +118,8 @@ import type {
   SellingMode,
   StoreAnnouncement,
   SubscriptionPlan,
-} from './src/types/marketplace';
+  SubscriptionVoucher,
+} from '../types/marketplace';
 
 interface AdminDashboardViewProps {
   adminUid: string;
@@ -92,7 +127,7 @@ interface AdminDashboardViewProps {
   onDataChanged: () => void;
 }
 
-type AdminTab = 'overview' | 'sellers' | 'subscriptions' | 'products' | 'orders' | 'reviews' | 'settings';
+type AdminTab = 'overview' | 'sellers' | 'subscriptions' | 'products' | 'orders' | 'reviews' | 'emails' | 'settings';
 
 const ORDER_STATUS_META: Record<OrderStatus, { label: string; color: string }> = {
   pending: { label: 'Pending', color: 'text-amber-700' },
@@ -125,13 +160,37 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
   const [walletBalance, setWalletBalance] = useState<SsentezoBalanceResult | null>(null);
   const [diagResult, setDiagResult] = useState<SsentezoDiagnosticsResult | null>(null);
   const [diagLoading, setDiagLoading] = useState(false);
+  const [pesapalDiag, setPesapalDiag] = useState<PesapalDiagnosticsResult | null>(null);
+  const [pesapalDiagLoading, setPesapalDiagLoading] = useState(false);
+  const [momoReceiptsData, setMomoReceiptsData] = useState<MomoReceiptsResponse | null>(null);
+  const [momoReceiptsLoading, setMomoReceiptsLoading] = useState(false);
+  const [securityOverview, setSecurityOverview] = useState<AdminSecurityOverview | null>(null);
+  const [securityLoading, setSecurityLoading] = useState(false);
+  const [copiedIp, setCopiedIp] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [vouchers, setVouchers] = useState<SubscriptionVoucher[]>([]);
+  const [voucherPlan, setVoucherPlan] = useState<SubscriptionPlan>('weekly');
+  const [voucherQty, setVoucherQty] = useState<number>(1);
+  const [voucherNote, setVoucherNote] = useState('');
+  const [voucherBusy, setVoucherBusy] = useState(false);
+  const [voucherFilter, setVoucherFilter] = useState<'all' | 'unused' | 'used'>('all');
+  const [copiedVoucherKey, setCopiedVoucherKey] = useState<string | null>(null);
 
   // Storefront announcement settings
   const [annEnabled, setAnnEnabled] = useState(false);
   const [annMessage, setAnnMessage] = useState('');
   const [annTone, setAnnTone] = useState<StoreAnnouncement['tone']>('brand');
   const [savingSettings, setSavingSettings] = useState(false);
+
+  // Automated Email system state
+  const [emailLogsData, setEmailLogsData] = useState<EmailLogsResponse | null>(null);
+  const [emailLogsLoading, setEmailLogsLoading] = useState(false);
+  const [emailStatusFilter, setEmailStatusFilter] = useState<'all' | 'sent' | 'failed' | 'skipped' | 'unconfigured'>('all');
+  const [adminEmailSettings, setAdminEmailSettings] = useState<AdminEmailSettings>(DEFAULT_ADMIN_EMAIL_SETTINGS);
+  const [savingEmailSettings, setSavingEmailSettings] = useState(false);
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [runningReminders, setRunningReminders] = useState(false);
+  const [emailActionMsg, setEmailActionMsg] = useState<string | null>(null);
 
   // Filters & search
   const [sellerFilter, setSellerFilter] = useState<'all' | SellerStatus>('all');
@@ -190,14 +249,16 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [sSnap, subSnap, pSnap, oSnap, rSnap, annSnap] = await Promise.all([
+      const [sSnap, subSnap, pSnap, oSnap, rSnap, annSnap, voucherList] = await Promise.all([
         getDocs(query(collection(db, 'sellers'), limit(100))),
         getDocs(query(collection(db, 'subscriptions'), limit(100))),
         getDocs(query(collection(db, 'products'), limit(100))),
         getDocs(query(collection(db, 'orders'), limit(100))),
         getDocs(query(collection(db, 'reviews'), limit(100))).catch(() => null),
         getDoc(doc(db, 'settings', 'announcement')).catch(() => null),
+        listAllVouchers().catch(() => [] as SubscriptionVoucher[]),
       ]);
+      setVouchers(voucherList);
 
       if (rSnap) {
         setReviews(
@@ -277,18 +338,153 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
     };
   }, []);
 
+  const runDiagnostics = () => {
+    setDiagLoading(true);
+    void fetchSsentezoDiagnostics(unlockToken)
+      .then(setDiagResult)
+      .catch((err) => {
+        setDiagResult({
+          configured: false,
+          host: 'wallet.ssentezo.com',
+          outboundIp: null,
+          webhookConfigured: false,
+          balanceOk: false,
+          balanceMessage: err instanceof Error ? err.message : 'Diagnostics failed.',
+        });
+      })
+      .finally(() => setDiagLoading(false));
+  };
+
+  const runPesapalDiagnostics = () => {
+    setPesapalDiagLoading(true);
+    void fetchPesapalDiagnostics(unlockToken)
+      .then(setPesapalDiag)
+      .catch((err) => {
+        setPesapalDiag({
+          configured: false,
+          env: 'live',
+          host: 'pay.pesapal.com',
+          tokenOk: false,
+          message: err instanceof Error ? err.message : 'Pesapal diagnostics failed.',
+        });
+      })
+      .finally(() => setPesapalDiagLoading(false));
+  };
+
+  const loadMomoReceipts = () => {
+    setMomoReceiptsLoading(true);
+    void fetchMomoReceipts(unlockToken)
+      .then(setMomoReceiptsData)
+      .catch(() => setMomoReceiptsData(null))
+      .finally(() => setMomoReceiptsLoading(false));
+  };
+
+  const loadSecurityOverview = () => {
+    setSecurityLoading(true);
+    void fetchAdminSecurityOverview(unlockToken)
+      .then(setSecurityOverview)
+      .catch((err) => {
+        if (err instanceof PasscodeRequiredError) {
+          setUnlockToken(null);
+          setLockError('Session locked — please re-enter your admin passcode.');
+          setLockState('locked');
+          return;
+        }
+        setSecurityOverview(null);
+      })
+      .finally(() => setSecurityLoading(false));
+  };
+
+  const loadEmailLogs = () => {
+    setEmailLogsLoading(true);
+    void fetchEmailLogs(unlockToken)
+      .then(setEmailLogsData)
+      .catch((err) => {
+        if (err instanceof PasscodeRequiredError) {
+          setUnlockToken(null);
+          setLockError('Session locked — please re-enter your admin passcode.');
+          setLockState('locked');
+          return;
+        }
+        setEmailLogsData(null);
+      })
+      .finally(() => setEmailLogsLoading(false));
+  };
+
   useEffect(() => {
     if (lockState !== 'unlocked') return;
     void loadAll();
-    void fetchSsentezoBalance().then(setWalletBalance).catch(() => setWalletBalance(null));
-  }, [lockState]);
+    void fetchSsentezoBalance(unlockToken)
+      .then(setWalletBalance)
+      .catch(() => setWalletBalance(null));
+    loadMomoReceipts();
+    loadSecurityOverview();
+    loadEmailLogs();
+    void loadAdminEmailSettingsDoc()
+      .then((docCfg) => {
+        if (docCfg) {
+          setAdminEmailSettings(docCfg);
+          void saveAdminEmailSettingsToServer(docCfg, unlockToken).catch(() => {});
+        }
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lockState, unlockToken]);
+
+  useEffect(() => {
+    if (lockState !== 'unlocked') return;
+    if (tab === 'settings') {
+      if (!diagResult && !diagLoading) runDiagnostics();
+      if (!pesapalDiag && !pesapalDiagLoading) runPesapalDiagnostics();
+      loadSecurityOverview();
+    } else if (tab === 'emails') {
+      loadEmailLogs();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lockState, tab]);
+
+  // Auto-lock admin dashboard after 15 minutes of inactivity
+  useEffect(() => {
+    if (lockState !== 'unlocked') return;
+    const IDLE_LOCK_MS = 15 * 60 * 1000;
+    let timer = window.setTimeout(() => {
+      const token = unlockToken;
+      setUnlockToken(null);
+      setLockError('Dashboard auto-locked after 15 minutes of inactivity.');
+      setLockState('locked');
+      void lockAdminPasscode(token);
+    }, IDLE_LOCK_MS);
+
+    const resetTimer = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const token = unlockToken;
+        setUnlockToken(null);
+        setLockError('Dashboard auto-locked after 15 minutes of inactivity.');
+        setLockState('locked');
+        void lockAdminPasscode(token);
+      }, IDLE_LOCK_MS);
+    };
+
+    const events: (keyof WindowEventMap)[] = ['pointerdown', 'keydown', 'scroll', 'touchstart'];
+    events.forEach((evt) => window.addEventListener(evt, resetTimer, { passive: true }));
+    return () => {
+      window.clearTimeout(timer);
+      events.forEach((evt) => window.removeEventListener(evt, resetTimer));
+    };
+  }, [lockState, unlockToken]);
 
   const handlePasscodeSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setLockError(null);
     const trimmed = passcodeInput.trim();
-    if (trimmed.length < 4 || trimmed.length > 64) {
-      setLockError('Passcode must be between 4 and 64 characters.');
+    const minLen = lockState === 'setup' ? 8 : 1;
+    if (trimmed.length < minLen || trimmed.length > 64) {
+      setLockError(
+        lockState === 'setup'
+          ? 'Passcode must be between 8 and 64 characters.'
+          : 'Enter your admin passcode.',
+      );
       return;
     }
     if (lockState === 'setup' && trimmed !== passcodeConfirm.trim()) {
@@ -526,7 +722,25 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
         reviewNote: reviewNote.trim().slice(0, 400),
         updatedAt: serverTimestamp(),
       });
-      notify(`${selectedSeller.shopName} marked as ${status.replace('_', ' ')}`);
+      let emailSuffix = '';
+      if (selectedKyc?.email && (status === 'approved' || status === 'needs_info' || status === 'rejected')) {
+        try {
+          const emailRes = await sendSellerStatusEmail(
+            {
+              to: selectedKyc.email,
+              shopName: selectedSeller.shopName,
+              status,
+              note: reviewNote.trim().slice(0, 300),
+            },
+            unlockToken,
+          );
+          if (emailRes.sent) emailSuffix = ' · email sent';
+          else if (!emailRes.configured) emailSuffix = ' · email not configured yet';
+        } catch {
+          emailSuffix = ' · email failed';
+        }
+      }
+      notify(`${selectedSeller.shopName} marked as ${status.replace('_', ' ')}${emailSuffix}`);
       setSelectedSeller((prev) =>
         prev ? { ...prev, status, reviewNote: reviewNote.trim() } : null,
       );
@@ -612,6 +826,18 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
+      if (selectedKyc && selectedKyc.ownerId === seller.ownerId && selectedKyc.email) {
+        void sendSellerAlertEmail(
+          {
+            to: selectedKyc.email,
+            event: 'selling_activated',
+            shopName: seller.shopName,
+            planLabel: meta.label,
+            expiresLabel: formatDateShort(expiresAtMs),
+          },
+          unlockToken,
+        ).catch(() => {});
+      }
       notify(`Activated ${meta.label} for ${seller.shopName}`);
       setSelectedSeller((prev) =>
         prev
@@ -640,6 +866,17 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
         subscriptionExpiresAtMs: Date.now(),
         updatedAt: serverTimestamp(),
       });
+      if (selectedKyc && selectedKyc.ownerId === seller.ownerId && selectedKyc.email) {
+        void sendSellerAlertEmail(
+          {
+            to: selectedKyc.email,
+            event: 'sub_expired',
+            shopName: seller.shopName,
+            planLabel: seller.subscriptionPlan || 'subscription',
+          },
+          unlockToken,
+        ).catch(() => {});
+      }
       notify(`Expired subscription for ${seller.shopName}`);
       setSelectedSeller((prev) =>
         prev
@@ -895,27 +1132,91 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
   };
 
   // --- Order actions ---
+  const triggerOrderEmail = async (order: Order, status: OrderStatus, eventOverride?: OrderEmailEvent) => {
+    if (!order.buyerEmail) {
+      return `Order ${order.orderNumber} marked ${status} (no customer email saved on this order).`;
+    }
+    const label = eventOverride ? eventOverride.replace('_', ' ') : status;
+    try {
+      const emailRes = await sendOrderConfirmationEmail(
+        order,
+        unlockToken,
+        status,
+        eventOverride ? { event: eventOverride } : undefined,
+      );
+      if (emailRes.sent) {
+        return `Order ${order.orderNumber} (${label}) — email sent to ${order.buyerEmail}.`;
+      }
+      return `Order ${order.orderNumber} (${label}) — ${emailRes.message}`;
+    } catch (err) {
+      if (err instanceof PasscodeRequiredError) {
+        setUnlockToken(null);
+        setLockError('Session locked — please re-enter your admin passcode.');
+        setLockState('locked');
+        return `Order ${order.orderNumber} marked ${status}.`;
+      }
+      return `Order ${order.orderNumber} (${label}), but email failed: ${
+        err instanceof Error ? err.message : 'unknown error'
+      }`;
+    }
+  };
+
   const updateOrderStatus = async (order: Order, status: OrderStatus) => {
     setBusyId(order.id);
     try {
       const tracking = orderTrackingRef.trim().slice(0, 60);
       const courier = orderCourierName.trim().slice(0, 80);
+      const note = orderAdminNote.trim().slice(0, 400);
       await updateDoc(doc(db, 'orders', order.id), {
         status,
-        adminNote: orderAdminNote.trim().slice(0, 400),
+        adminNote: note,
         trackingRef: tracking,
         courierName: courier,
         updatedAt: serverTimestamp(),
       });
-      notify(`Order ${order.orderNumber} marked ${status}`);
-      setSelectedOrder((prev) =>
-        prev
-          ? { ...prev, status, adminNote: orderAdminNote.trim(), trackingRef: tracking, courierName: courier }
-          : null,
-      );
+      const updatedOrder: Order = {
+        ...order,
+        status,
+        adminNote: note,
+        trackingRef: tracking,
+        courierName: courier,
+      };
+      setSelectedOrder(updatedOrder);
+      if (
+        status === 'confirmed' ||
+        status === 'dispatched' ||
+        status === 'delivered' ||
+        status === 'cancelled'
+      ) {
+        const msg = await triggerOrderEmail(updatedOrder, status, status);
+        notify(msg);
+      } else {
+        notify(`Order ${order.orderNumber} marked ${status}`);
+      }
       await loadAll();
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `orders/${order.id}`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const sendSpecificOrderEmail = async (order: Order, event: OrderEmailEvent) => {
+    setBusyId(`email:${order.id}:${event}`);
+    try {
+      const msg = await triggerOrderEmail(order, order.status, event);
+      notify(msg);
+      if (tab === 'emails') loadEmailLogs();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const resendConfirmationEmail = async (order: Order) => {
+    setBusyId(`email:${order.id}`);
+    try {
+      const msg = await triggerOrderEmail(order, order.status);
+      notify(msg);
     } finally {
       setBusyId(null);
     }
@@ -973,6 +1274,104 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
       handleFirestoreError(error, OperationType.WRITE, 'settings/announcement');
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const handleSaveAdminEmailSettings = async () => {
+    setSavingEmailSettings(true);
+    setEmailActionMsg(null);
+    try {
+      await saveAdminEmailSettingsDoc(adminEmailSettings);
+      await saveAdminEmailSettingsToServer(adminEmailSettings, unlockToken);
+      setEmailActionMsg('Admin email notification settings saved.');
+      notify('Admin email notification settings updated');
+    } catch (err) {
+      if (err instanceof PasscodeRequiredError) {
+        setUnlockToken(null);
+        setLockError('Session locked — please re-enter your admin passcode.');
+        setLockState('locked');
+        return;
+      }
+      setEmailActionMsg(err instanceof Error ? err.message : 'Could not save email settings.');
+    } finally {
+      setSavingEmailSettings(false);
+    }
+  };
+
+  const handleSendTestEmail = async () => {
+    setSendingTestEmail(true);
+    setEmailActionMsg(null);
+    try {
+      const res = await sendTestEmail(unlockToken);
+      setEmailActionMsg(
+        res.sent
+          ? `Test email sent to ${ADMIN_EMAIL}. Check your inbox.`
+          : res.message,
+      );
+      loadEmailLogs();
+    } catch (err) {
+      if (err instanceof PasscodeRequiredError) {
+        setUnlockToken(null);
+        setLockError('Session locked — please re-enter your admin passcode.');
+        setLockState('locked');
+        return;
+      }
+      setEmailActionMsg(err instanceof Error ? err.message : 'Test email failed.');
+    } finally {
+      setSendingTestEmail(false);
+    }
+  };
+
+  const handleRunRenewalReminders = async () => {
+    setRunningReminders(true);
+    setEmailActionMsg(null);
+    try {
+      const now = Date.now();
+      const dayMs = 86400000;
+      const dueSellers = sellers.filter((s) => {
+        const exp = s.subscriptionExpiresAtMs || 0;
+        if (exp <= 0) return false;
+        const diff = exp - now;
+        return diff <= 3 * dayMs && diff >= -7 * dayMs;
+      });
+      const payload: Array<{ email: string; shopName: string; plan: string; expiresAtMs: number }> = [];
+      for (const s of dueSellers) {
+        try {
+          const snap = await getDoc(doc(db, 'sellers', s.ownerId, 'private', 'verification'));
+          const email = (snap.data() as SellerVerification | undefined)?.email || '';
+          if (email) {
+            payload.push({
+              email,
+              shopName: s.shopName,
+              plan: s.subscriptionPlan && s.subscriptionPlan !== 'none' ? s.subscriptionPlan : 'monthly',
+              expiresAtMs: s.subscriptionExpiresAtMs || 0,
+            });
+          }
+        } catch {
+          // Skip unreadable KYC doc
+        }
+      }
+      if (payload.length === 0) {
+        setEmailActionMsg('No sellers with email addresses are due for 3-day, 1-day, or expiry reminders right now.');
+        return;
+      }
+      const res = await runRenewalReminders(payload, unlockToken);
+      setEmailActionMsg(
+        res.configured
+          ? `Processed ${payload.length} due seller(s): ${res.sentCount} sent, ${res.skippedCount} skipped/duplicate.`
+          : 'RESEND_API_KEY is not configured yet — no reminder emails were sent.',
+      );
+      loadEmailLogs();
+    } catch (err) {
+      if (err instanceof PasscodeRequiredError) {
+        setUnlockToken(null);
+        setLockError('Session locked — please re-enter your admin passcode.');
+        setLockState('locked');
+        return;
+      }
+      setEmailActionMsg(err instanceof Error ? err.message : 'Failed to run renewal reminders.');
+    } finally {
+      setRunningReminders(false);
     }
   };
 
@@ -1073,6 +1472,7 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
     { id: 'products', label: 'Products', icon: Package },
     { id: 'orders', label: 'Orders', icon: ShoppingBag, count: kpis.pendingOrders || undefined },
     { id: 'reviews', label: 'Reviews', icon: Star, count: reviews.length || undefined },
+    { id: 'emails', label: 'Emails', icon: Mail },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
@@ -1132,13 +1532,13 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
                   <input
                     id="admin-passcode-input"
                     type={showPasscode ? 'text' : 'password'}
-                    inputMode="numeric"
+                    inputMode="text"
                     autoComplete={isSetup ? 'new-password' : 'current-password'}
                     autoFocus
                     value={passcodeInput}
                     onChange={(e) => setPasscodeInput(e.target.value)}
-                    placeholder="Enter passcode"
-                    className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 pr-11 text-sm font-semibold tracking-widest text-slate-900 outline-none transition focus:border-brand focus:bg-white focus:ring-2 focus:ring-brand/15"
+                    placeholder={isSetup ? 'At least 8 characters' : 'Enter passcode'}
+                    className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 pr-11 text-sm font-semibold tracking-wider text-slate-900 outline-none transition focus:border-brand focus:bg-white focus:ring-2 focus:ring-brand/15"
                   />
                   <button
                     type="button"
@@ -1162,12 +1562,12 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
                   <input
                     id="admin-passcode-confirm"
                     type={showPasscode ? 'text' : 'password'}
-                    inputMode="numeric"
+                    inputMode="text"
                     autoComplete="new-password"
                     value={passcodeConfirm}
                     onChange={(e) => setPasscodeConfirm(e.target.value)}
                     placeholder="Re-enter passcode"
-                    className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm font-semibold tracking-widest text-slate-900 outline-none transition focus:border-brand focus:bg-white focus:ring-2 focus:ring-brand/15"
+                    className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm font-semibold tracking-wider text-slate-900 outline-none transition focus:border-brand focus:bg-white focus:ring-2 focus:ring-brand/15"
                   />
                 </div>
               )}
@@ -1220,7 +1620,11 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="hidden items-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-200 sm:inline-flex">
+            <ShieldCheck className="size-3.5" />
+            Protected · Auto-locks 15m idle
+          </span>
           <button
             type="button"
             onClick={() => void handleLockPanel()}
@@ -1874,6 +2278,280 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
             </div>
           ) : tab === 'subscriptions' ? (
             <div className="space-y-4">
+              {/* Direct 0755 576 121 SMS Auto-Sync Receipts */}
+              <div className="rounded-2xl bg-white p-5 ring-1 ring-slate-200">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-sm font-bold text-slate-900">
+                      Direct MoMo Auto-Sync ({SUBSCRIPTION_PAY_PHONE_DISPLAY})
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      {momoReceiptsData?.autoSyncConfigured
+                        ? 'SMS webhook connected — incoming Airtel Money & MTN MoMo payments auto-appear when sellers tap Refresh.'
+                        : 'To auto-fill seller Transaction IDs from 0755 576 121, add MOMO_WEBHOOK_SECRET in Settings → Secrets and forward incoming MoMo SMS to POST /api/momo/incoming (header: x-momo-secret).'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={momoReceiptsLoading}
+                    onClick={loadMomoReceipts}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                  >
+                    <RefreshCw className={`size-3.5 ${momoReceiptsLoading ? 'animate-spin' : ''}`} />
+                    Refresh receipts
+                  </button>
+                </div>
+
+                {momoReceiptsData && momoReceiptsData.receipts.length > 0 && (
+                  <div className="mt-3 max-h-48 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200">
+                    {momoReceiptsData.receipts.map((r) => (
+                      <div
+                        key={r.txId}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs"
+                      >
+                        <div>
+                          <span className="font-mono font-bold text-slate-900">{r.txId}</span>{' '}
+                          <span className="font-semibold text-slate-600 tabular-nums">
+                            · {formatUgx(r.amountUgx)}
+                          </span>{' '}
+                          <span className="text-slate-500">
+                            · {r.provider === 'mtn_momo' ? 'MTN MoMo' : 'Airtel Money'}
+                            {r.senderPhone ? ` (${r.senderPhone})` : ''}
+                          </span>
+                        </div>
+                        <span
+                          className={`text-[11px] font-bold ${
+                            r.claimedByUid ? 'text-brand' : 'text-emerald-700'
+                          }`}
+                        >
+                          {r.claimedByUid ? 'Matched to seller' : 'Available'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Voucher Activation Codes generator */}
+              <div className="rounded-2xl bg-white p-5 ring-1 ring-slate-200">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="flex items-center gap-2 font-display text-sm font-bold text-slate-900">
+                      <Ticket className="size-4 text-brand-orange" />
+                      Voucher Activation Codes
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      Generate one-time codes after receiving MoMo ({SUBSCRIPTION_PAY_PHONE_DISPLAY}) or cash. Sellers redeem a code to activate instantly — no Ssentezo needed.
+                    </p>
+                  </div>
+                  <span className="text-xs font-semibold text-slate-500 tabular-nums">
+                    {vouchers.filter((v) => !v.used).length} unused · {vouchers.filter((v) => v.used).length} redeemed
+                  </span>
+                </div>
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setVoucherBusy(true);
+                    try {
+                      const created = await createVouchersBatch({
+                        plan: voucherPlan,
+                        count: voucherQty,
+                        note: voucherNote,
+                      });
+                      const updated = await listAllVouchers().catch(() => [...created, ...vouchers]);
+                      setVouchers(updated);
+                      setVoucherNote('');
+                      const first = created[0]?.code;
+                      notify(
+                        created.length === 1 && first
+                          ? `Created voucher ${first}`
+                          : `Created ${created.length} ${SUBSCRIPTION_PLAN_MAP[voucherPlan].label} vouchers`,
+                      );
+                    } catch (error) {
+                      handleFirestoreError(error, OperationType.CREATE, 'vouchers');
+                    } finally {
+                      setVoucherBusy(false);
+                    }
+                  }}
+                  className="mt-4 grid gap-3 sm:grid-cols-[1fr_100px_1.2fr_auto] sm:items-end"
+                >
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600">Plan</label>
+                    <select
+                      value={voucherPlan}
+                      onChange={(e) => setVoucherPlan(e.target.value as SubscriptionPlan)}
+                      className="mt-1 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold outline-none focus:border-brand"
+                    >
+                      {SUBSCRIPTION_PLANS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label} · {formatUgx(p.amountUgx)} ({p.durationDays}d)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600">Quantity</label>
+                    <select
+                      value={voucherQty}
+                      onChange={(e) => setVoucherQty(Number(e.target.value))}
+                      className="mt-1 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold tabular-nums outline-none focus:border-brand"
+                    >
+                      <option value={1}>1</option>
+                      <option value={5}>5</option>
+                      <option value={10}>10</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600">
+                      Note (optional)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={120}
+                      value={voucherNote}
+                      onChange={(e) => setVoucherNote(e.target.value)}
+                      placeholder="e.g. Paid by Sarah via MoMo"
+                      className="mt-1 h-10 w-full rounded-xl border border-slate-200 px-3 text-xs outline-none focus:border-brand"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={voucherBusy}
+                    className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-brand-orange px-4 text-xs font-bold text-white transition hover:bg-brand-orange-dark disabled:opacity-60"
+                  >
+                    <Plus className="size-3.5" />
+                    {voucherBusy ? 'Generating…' : 'Generate'}
+                  </button>
+                </form>
+
+                {vouchers.length > 0 && (
+                  <div className="mt-4">
+                    <div className="mb-2 flex items-center gap-1 rounded-xl bg-slate-100 p-1 w-fit">
+                      {(['all', 'unused', 'used'] as const).map((f) => (
+                        <button
+                          key={f}
+                          type="button"
+                          onClick={() => setVoucherFilter(f)}
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold capitalize transition ${
+                            voucherFilter === f ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                          }`}
+                        >
+                          {f === 'used' ? 'Redeemed' : f}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200">
+                      {vouchers
+                        .filter((v) =>
+                          voucherFilter === 'all'
+                            ? true
+                            : voucherFilter === 'unused'
+                            ? !v.used
+                            : v.used,
+                        )
+                        .map((v) => {
+                          const planMeta = SUBSCRIPTION_PLAN_MAP[v.plan];
+                          const waText = `Your KISAKYE DIGITAL GADGETS ${planMeta?.label || v.plan} activation code is: ${v.code}\nOpen Seller Hub → Subscription → Voucher Code and enter it to activate instantly.`;
+                          return (
+                            <div
+                              key={v.code}
+                              className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono text-sm font-extrabold tracking-wide text-slate-900 select-all">
+                                    {v.code}
+                                  </span>
+                                  <span className="font-semibold text-slate-600">
+                                    {planMeta?.label || v.plan} ({formatUgx(v.amountUgx)})
+                                  </span>
+                                  <span
+                                    className={`font-bold ${
+                                      v.used ? 'text-slate-400' : 'text-emerald-700'
+                                    }`}
+                                  >
+                                    {v.used ? 'Redeemed' : 'Unused'}
+                                  </span>
+                                </div>
+                                <p className="mt-0.5 text-[11px] text-slate-500">
+                                  {v.used
+                                    ? `Used by ${v.redeemedShopName || 'seller'}${
+                                        v.redeemedAtMs > 0
+                                          ? ` on ${formatDateShort(v.redeemedAtMs)}`
+                                          : ''
+                                      }`
+                                    : v.note || 'Ready to share with a paid seller'}
+                                </p>
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                {!v.used && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        void navigator.clipboard
+                                          .writeText(v.code)
+                                          .then(() => {
+                                            setCopiedVoucherKey(`code:${v.code}`);
+                                            window.setTimeout(() => setCopiedVoucherKey(null), 1800);
+                                          })
+                                          .catch(() => {});
+                                      }}
+                                      className="inline-flex h-7 items-center gap-1 rounded-lg bg-slate-100 px-2.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-200"
+                                    >
+                                      {copiedVoucherKey === `code:${v.code}` ? (
+                                        <Check className="size-3 text-emerald-600" />
+                                      ) : (
+                                        <Copy className="size-3" />
+                                      )}
+                                      {copiedVoucherKey === `code:${v.code}` ? 'Copied' : 'Copy'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        void navigator.clipboard
+                                          .writeText(waText)
+                                          .then(() => {
+                                            setCopiedVoucherKey(`wa:${v.code}`);
+                                            window.setTimeout(() => setCopiedVoucherKey(null), 1800);
+                                            notify(`Copied activation message for ${v.code}`);
+                                          })
+                                          .catch(() => {});
+                                      }}
+                                      className="inline-flex h-7 items-center gap-1 rounded-lg bg-emerald-50 px-2.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100"
+                                    >
+                                      {copiedVoucherKey === `wa:${v.code}` ? 'Copied!' : 'Copy message'}
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  title="Delete voucher"
+                                  onClick={async () => {
+                                    try {
+                                      await deleteVoucherByCode(v.code);
+                                      setVouchers((prev) => prev.filter((item) => item.code !== v.code));
+                                      notify(`Deleted voucher ${v.code}`);
+                                    } catch (error) {
+                                      handleFirestoreError(error, OperationType.DELETE, `vouchers/${v.code}`);
+                                    }
+                                  }}
+                                  className="inline-flex size-7 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-brand/5 p-4 text-xs text-slate-700 ring-1 ring-brand/15">
                 <div>
                   <p className="font-bold text-slate-900">Ssentezo Wallet Integration</p>
@@ -2336,6 +3014,11 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
                         <p>
                           <strong>Buyer:</strong> {selectedOrder.buyerName} ({selectedOrder.buyerPhone})
                         </p>
+                        {selectedOrder.buyerEmail && (
+                          <p>
+                            <strong>Email:</strong> {selectedOrder.buyerEmail}
+                          </p>
+                        )}
                         <p>
                           <strong>Delivery area:</strong> {selectedOrder.deliveryAddress}
                         </p>
@@ -2424,6 +3107,44 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
                           ),
                         )}
                       </div>
+
+                      {selectedOrder.buyerEmail && (
+                        <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                          <p className="text-[11px] font-bold text-slate-700">
+                            Customer email updates ({selectedOrder.buyerEmail})
+                          </p>
+                          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                            {(
+                              [
+                                { event: 'payment_verified', label: 'Payment verified' },
+                                { event: 'payment_failed', label: 'Payment failed' },
+                                { event: 'seller_accepted', label: 'Seller accepted' },
+                                { event: 'preparing', label: 'Preparing' },
+                                { event: 'refunded', label: 'Refunded' },
+                              ] as const
+                            ).map((btn) => (
+                              <button
+                                key={btn.event}
+                                type="button"
+                                disabled={busyId === `email:${selectedOrder.id}:${btn.event}`}
+                                onClick={() => void sendSpecificOrderEmail(selectedOrder, btn.event)}
+                                className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 transition hover:border-brand/40 hover:text-brand disabled:opacity-60"
+                              >
+                                {busyId === `email:${selectedOrder.id}:${btn.event}` ? 'Sending…' : btn.label}
+                              </button>
+                            ))}
+                            <button
+                              type="button"
+                              disabled={busyId === `email:${selectedOrder.id}`}
+                              onClick={() => void resendConfirmationEmail(selectedOrder)}
+                              className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-brand/25 bg-brand/5 px-2 text-[11px] font-bold text-brand transition hover:bg-brand/10 disabled:opacity-60"
+                            >
+                              <Mail className="size-3" />
+                              {busyId === `email:${selectedOrder.id}` ? 'Sending…' : 'Resend status'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -2478,8 +3199,307 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
                 ))
               )}
             </div>
+          ) : tab === 'emails' ? (
+            <div className="space-y-5">
+              {/* Provider status + quick actions */}
+              <div className="rounded-2xl bg-white p-5 ring-1 ring-slate-200 sm:p-6">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="flex items-center gap-2 font-display text-base font-bold text-slate-900">
+                      <Mail className="size-4 text-brand" />
+                      Automated Email System
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      {emailLogsData?.configured
+                        ? `Connected via Resend · Sending from ${emailLogsData.fromAddress}`
+                        : 'RESEND_API_KEY is not set yet in Settings → Secrets. Emails are logged as unconfigured until added and republished.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={emailLogsLoading}
+                      onClick={loadEmailLogs}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-60"
+                    >
+                      <RefreshCw className={`size-3.5 ${emailLogsLoading ? 'animate-spin' : ''}`} />
+                      Refresh
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sendingTestEmail}
+                      onClick={() => void handleSendTestEmail()}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-brand px-3.5 text-xs font-bold text-white transition hover:bg-brand-light disabled:opacity-60"
+                    >
+                      <Mail className="size-3.5" />
+                      {sendingTestEmail ? 'Sending…' : 'Send test email'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={runningReminders}
+                      onClick={() => void handleRunRenewalReminders()}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-brand-orange px-3.5 text-xs font-bold text-white transition hover:bg-brand-orange-dark disabled:opacity-60"
+                    >
+                      <Clock className="size-3.5" />
+                      {runningReminders ? 'Checking…' : 'Run renewal reminders'}
+                    </button>
+                  </div>
+                </div>
+
+                {emailActionMsg && (
+                  <p className="mt-3 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-700 ring-1 ring-slate-200">
+                    {emailActionMsg}
+                  </p>
+                )}
+
+                <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="rounded-xl bg-emerald-50 p-3 ring-1 ring-emerald-200/70">
+                    <p className="text-[11px] font-medium text-emerald-700">Sent (24h)</p>
+                    <p className="mt-1 font-display text-xl font-extrabold text-emerald-900 tabular-nums">
+                      {emailLogsData?.stats.sent24h ?? 0}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-rose-50 p-3 ring-1 ring-rose-200/70">
+                    <p className="text-[11px] font-medium text-rose-700">Failed (24h)</p>
+                    <p className="mt-1 font-display text-xl font-extrabold text-rose-900 tabular-nums">
+                      {emailLogsData?.stats.failed24h ?? 0}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-slate-100 p-3 ring-1 ring-slate-200">
+                    <p className="text-[11px] font-medium text-slate-600">Skipped (24h)</p>
+                    <p className="mt-1 font-display text-xl font-extrabold text-slate-900 tabular-nums">
+                      {emailLogsData?.stats.skipped24h ?? 0}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200/70">
+                    <p className="text-[11px] font-medium text-amber-700">Unconfigured (24h)</p>
+                    <p className="mt-1 font-display text-xl font-extrabold text-amber-900 tabular-nums">
+                      {emailLogsData?.stats.unconfigured24h ?? 0}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Admin notification toggles */}
+              <div className="rounded-2xl bg-white p-5 ring-1 ring-slate-200 sm:p-6">
+                <h3 className="font-display text-sm font-bold text-slate-900">
+                  Admin email alert settings ({ADMIN_EMAIL})
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Control non-essential alerts. Critical alerts (failed payments, refund requests, suspicious activity, and customer complaints) remain enabled.
+                </p>
+                <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
+                  {[
+                    { key: 'nonEssentialEnabled', label: 'Enable non-essential alerts (master switch)' },
+                    { key: 'newBuyerAlerts', label: 'New buyer registrations' },
+                    { key: 'newSellerAlerts', label: 'New seller registrations' },
+                    { key: 'newOrderAlerts', label: 'New orders placed' },
+                    { key: 'paymentAlerts', label: 'Successful & subscription payments' },
+                  ].map((item) => (
+                    <label
+                      key={item.key}
+                      className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 p-3 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                    >
+                      <span>{item.label}</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(adminEmailSettings[item.key as keyof AdminEmailSettings])}
+                        onChange={(e) =>
+                          setAdminEmailSettings((prev) => ({
+                            ...prev,
+                            [item.key]: e.target.checked,
+                          }))
+                        }
+                        className="h-4 w-4 accent-[#073B74]"
+                      />
+                    </label>
+                  ))}
+                </div>
+                <div className="mt-4">
+                  <button
+                    type="button"
+                    disabled={savingEmailSettings}
+                    onClick={() => void handleSaveAdminEmailSettings()}
+                    className="h-10 rounded-xl bg-brand px-5 text-xs font-bold text-white transition hover:bg-brand-light disabled:opacity-60"
+                  >
+                    {savingEmailSettings ? 'Saving…' : 'Save email settings'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Delivery Logs */}
+              <div className="rounded-2xl bg-white p-5 ring-1 ring-slate-200 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h3 className="font-display text-sm font-bold text-slate-900">
+                    Recent delivery logs ({emailLogsData?.logs.length ?? 0})
+                  </h3>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(['all', 'sent', 'failed', 'skipped', 'unconfigured'] as const).map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setEmailStatusFilter(st)}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold capitalize transition ${
+                          emailStatusFilter === st
+                            ? 'bg-brand text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="mt-3 overflow-x-auto">
+                  {!emailLogsData || emailLogsData.logs.length === 0 ? (
+                    <p className="py-8 text-center text-xs text-slate-500">
+                      No emails logged yet. Send a test email or trigger an order/registration event.
+                    </p>
+                  ) : (
+                    <table className="w-full min-w-[640px] text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-100 text-[11px] font-bold uppercase text-slate-400">
+                          <th className="py-2 pr-3">Status</th>
+                          <th className="py-2 pr-3">Event</th>
+                          <th className="py-2 pr-3">Recipient</th>
+                          <th className="py-2 pr-3">Subject</th>
+                          <th className="py-2">Time</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {emailLogsData.logs
+                          .filter((l) => emailStatusFilter === 'all' || l.status === emailStatusFilter)
+                          .map((log) => (
+                            <tr key={log.id}>
+                              <td className="py-2.5 pr-3">
+                                <span
+                                  className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                    log.status === 'sent'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : log.status === 'failed'
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : log.status === 'unconfigured'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-slate-100 text-slate-700'
+                                  }`}
+                                >
+                                  {log.status}
+                                </span>
+                              </td>
+                              <td className="py-2.5 pr-3 font-medium text-slate-700">{log.eventType}</td>
+                              <td className="py-2.5 pr-3 text-slate-600">{log.recipient}</td>
+                              <td className="max-w-[240px] truncate py-2.5 pr-3 text-slate-800">
+                                {log.subject}
+                                {log.error && (
+                                  <span className="block truncate text-[10px] text-rose-600">{log.error}</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 text-slate-500 tabular-nums">
+                                {new Date(log.createdAt).toLocaleString('en-UG', {
+                                  day: 'numeric',
+                                  month: 'short',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </div>
+            </div>
           ) : (
             <div className="space-y-5">
+              <div className="rounded-2xl bg-white p-5 ring-1 ring-slate-200 sm:p-6">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="flex items-center gap-2 font-display text-base font-bold text-slate-900">
+                      <ShieldCheck className="size-4 text-emerald-600" />
+                      Security &amp; system readiness
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      Live protection checks for your admin account, payment webhooks, and Play Store verification.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={securityLoading}
+                      onClick={loadSecurityOverview}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-60"
+                    >
+                      <RefreshCw className={`size-3.5 ${securityLoading ? 'animate-spin' : ''}`} />
+                      Refresh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleLockPanel()}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-rose-50 px-3 text-xs font-bold text-rose-700 ring-1 ring-rose-200 transition hover:bg-rose-100"
+                    >
+                      <Lock className="size-3.5" />
+                      Lock now
+                    </button>
+                  </div>
+                </div>
+
+                <dl className="mt-4 grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="rounded-xl bg-slate-50 p-3.5">
+                    <dt className="text-slate-500">Admin passcode lock</dt>
+                    <dd className="mt-0.5 font-bold text-slate-900">
+                      {securityOverview?.passcodeSource === 'env'
+                        ? 'Set in Secrets (permanent)'
+                        : securityOverview?.passcodeSource === 'claimed'
+                        ? 'Active (set in app — move to Secrets)'
+                        : 'Checking…'}
+                    </dd>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3.5">
+                    <dt className="text-slate-500">Active unlocked sessions</dt>
+                    <dd className="mt-0.5 font-bold text-slate-900 tabular-nums">
+                      {securityOverview ? `${securityOverview.activeUnlockSessions} active (${securityOverview.passcodeTtlMinutes}m max)` : '—'}
+                    </dd>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3.5">
+                    <dt className="text-slate-500">Recent failed unlocks (15m)</dt>
+                    <dd
+                      className={`mt-0.5 font-bold tabular-nums ${
+                        (securityOverview?.recentFailedPasscodeAttempts || 0) > 0
+                          ? 'text-amber-700'
+                          : 'text-emerald-700'
+                      }`}
+                    >
+                      {securityOverview ? securityOverview.recentFailedPasscodeAttempts : '—'}
+                    </dd>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3.5">
+                    <dt className="text-slate-500">Ssentezo webhook secret</dt>
+                    <dd className="mt-0.5 font-bold text-slate-900">
+                      {securityOverview?.ssentezoWebhookConfigured ? 'Configured' : 'Not set'}
+                    </dd>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3.5">
+                    <dt className="text-slate-500">Direct MoMo SMS auto-sync</dt>
+                    <dd className="mt-0.5 font-bold text-slate-900">
+                      {securityOverview?.momoAutoSyncConfigured ? 'Header-secured & active' : 'Not set (manual review)'}
+                    </dd>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3.5">
+                    <dt className="text-slate-500">Order confirmation email</dt>
+                    <dd className="mt-0.5 font-bold text-slate-900">
+                      {securityOverview?.emailConfigured ? 'Resend API configured' : 'Add RESEND_API_KEY in Secrets'}
+                    </dd>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3.5">
+                    <dt className="text-slate-500">Play Store Asset Links</dt>
+                    <dd className="mt-0.5 font-bold text-slate-900">
+                      {securityOverview?.twaConfigured ? 'Verified config set' : 'Pending TWA secrets'}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
               <form
                 onSubmit={saveAnnouncement}
                 className="rounded-2xl bg-white p-5 ring-1 ring-slate-200 sm:p-6"
@@ -2621,6 +3641,45 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
                 <div className="mt-5 border-t border-slate-100 pt-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
+                      <p className="text-xs font-bold text-slate-900">Pesapal Live Connection Test</p>
+                      <p className="text-[11px] text-slate-500">
+                        Accept MTN MoMo, Airtel Money &amp; cards automatically — no IP whitelist required.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={pesapalDiagLoading}
+                      onClick={runPesapalDiagnostics}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-brand-orange px-3.5 text-xs font-bold text-white transition hover:bg-brand-orange-dark disabled:opacity-60"
+                    >
+                      <RefreshCw className={`size-3.5 ${pesapalDiagLoading ? 'animate-spin' : ''}`} />
+                      {pesapalDiagLoading ? 'Testing…' : 'Test Pesapal Connection'}
+                    </button>
+                  </div>
+
+                  {pesapalDiag && (
+                    <div
+                      className={`mt-3 space-y-1 rounded-xl p-3.5 text-xs ring-1 ${
+                        pesapalDiag.tokenOk
+                          ? 'bg-emerald-50 text-emerald-900 ring-emerald-200'
+                          : pesapalDiag.configured
+                          ? 'bg-rose-50 text-rose-900 ring-rose-200'
+                          : 'bg-amber-50 text-amber-900 ring-amber-200'
+                      }`}
+                    >
+                      <p className="font-bold">{pesapalDiag.message}</p>
+                      <p className="tabular-nums opacity-90">
+                        Host: <strong>{pesapalDiag.host}</strong> · Mode:{' '}
+                        <strong className="uppercase">{pesapalDiag.env}</strong> · Secrets loaded:{' '}
+                        <strong>{pesapalDiag.configured ? 'Yes' : 'No'}</strong>
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-5 border-t border-slate-100 pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
                       <p className="text-xs font-bold text-slate-900">Ssentezo Live Connection Test</p>
                       <p className="text-[11px] text-slate-500">
                         Check if your published server can reach Ssentezo and see its exact outbound IP to whitelist.
@@ -2629,22 +3688,7 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
                     <button
                       type="button"
                       disabled={diagLoading}
-                      onClick={() => {
-                        setDiagLoading(true);
-                        void fetchSsentezoDiagnostics()
-                          .then(setDiagResult)
-                          .catch((err) => {
-                            setDiagResult({
-                              configured: false,
-                              host: 'wallet.ssentezo.com',
-                              outboundIp: null,
-                              webhookConfigured: false,
-                              balanceOk: false,
-                              balanceMessage: err instanceof Error ? err.message : 'Diagnostics failed.',
-                            });
-                          })
-                          .finally(() => setDiagLoading(false));
-                      }}
+                      onClick={runDiagnostics}
                       className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-brand px-3.5 text-xs font-bold text-white transition hover:bg-brand-light disabled:opacity-60"
                     >
                       <RefreshCw className={`size-3.5 ${diagLoading ? 'animate-spin' : ''}`} />
@@ -2654,7 +3698,7 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
 
                   {diagResult && (
                     <div
-                      className={`mt-3 space-y-1.5 rounded-xl p-3.5 text-xs ring-1 ${
+                      className={`mt-3 space-y-2 rounded-xl p-3.5 text-xs ring-1 ${
                         diagResult.balanceOk
                           ? 'bg-emerald-50 text-emerald-900 ring-emerald-200'
                           : 'bg-rose-50 text-rose-900 ring-rose-200'
@@ -2666,13 +3710,47 @@ export function AdminDashboardView({ adminUid, onBack, onDataChanged }: AdminDas
                         <strong>{diagResult.configured ? 'Yes' : 'No'}</strong> · Webhook secret:{' '}
                         <strong>{diagResult.webhookConfigured ? 'Set' : 'Not set'}</strong>
                       </p>
-                      <p className="tabular-nums opacity-90">
-                        Server outbound IP:{' '}
-                        <strong className="select-all">
-                          {diagResult.outboundIp || 'Could not detect'}
-                        </strong>{' '}
-                        {diagResult.outboundIp && '(whitelist this IP at wallet.ssentezo.com)'}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="tabular-nums opacity-90">
+                          Server outbound IP:{' '}
+                          <strong className="select-all">
+                            {diagResult.outboundIp || 'Could not detect'}
+                          </strong>
+                        </span>
+                        {diagResult.outboundIp && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!diagResult.outboundIp) return;
+                              void navigator.clipboard
+                                .writeText(diagResult.outboundIp)
+                                .then(() => {
+                                  setCopiedIp(true);
+                                  window.setTimeout(() => setCopiedIp(false), 2000);
+                                })
+                                .catch(() => {});
+                            }}
+                            className="inline-flex h-7 items-center gap-1 rounded-lg bg-white/80 px-2.5 text-[11px] font-bold text-slate-800 ring-1 ring-slate-200 transition hover:bg-white"
+                          >
+                            {copiedIp ? (
+                              <>
+                                <Check className="size-3 text-emerald-600" />
+                                Copied
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="size-3" />
+                                Copy IP
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                      {!diagResult.balanceOk && /invalid[\s_]*ip/i.test(diagResult.balanceMessage) && (
+                        <p className="text-[11px] opacity-90">
+                          Your API User and API Key are valid — Ssentezo is only blocking this server&apos;s IP address. Add it to your IP whitelist at wallet.ssentezo.com, or ask Ssentezo support to allow dynamic Cloud Run IPs.
+                        </p>
+                      )}
                     </div>
                   )}
                 </div>

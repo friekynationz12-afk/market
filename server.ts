@@ -4,6 +4,31 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import {
+  buildAccountSecurityEmail,
+  buildAdminNotificationEmail,
+  buildBuyerWelcomeEmail,
+  buildOrderEmail,
+  buildSellerAlertEmail,
+  buildSellerStatusEmail,
+  buildSellerWelcomeEmail,
+  buildSubscriptionEmail,
+  buildVerificationEmail,
+  consumeEmailVerificationToken,
+  createEmailVerificationToken,
+  escapeHtml,
+  getAdminEmailSettings,
+  getEmailLogs,
+  getEmailStats,
+  isCustomEmailVerified,
+  isValidEmail,
+  readEmailSecret,
+  renderBrandedEmail,
+  sendKisakyeEmail,
+  updateAdminEmailSettings,
+  type AdminEmailSettings,
+  type OrderEmailEvent,
+} from './server/emailSystem.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,7 +51,7 @@ interface PlanSpec {
 const PLAN_SPECS: Record<PlanId, PlanSpec> = {
   daily: { id: 'daily', label: 'Daily Plan', amountUgx: 1000, durationDays: 1 },
   weekly: { id: 'weekly', label: 'Weekly Plan', amountUgx: 2500, durationDays: 7 },
-  monthly: { id: 'monthly', label: 'Monthly Plan', amountUgx: 5000, durationDays: 30 },
+  monthly: { id: 'monthly', label: 'Monthly Plan', amountUgx: 4500, durationDays: 30 },
 };
 
 interface VerifiedToken {
@@ -63,11 +88,15 @@ const FIREBASE_PROJECT_ID = readFirebaseProjectId();
 
 // Validate Ssentezo base URL against explicit allowlist to prevent SSRF
 function getSsentezoBaseUrl(): string {
-  const configured = (process.env.SSENTEZO_BASE_URL || 'https://wallet.ssentezo.com/api').trim();
+  const configured = readSecretEnv('SSENTEZO_BASE_URL') || 'https://wallet.ssentezo.com/api';
   try {
     const u = new URL(configured);
     if (u.protocol !== 'https:' || !ALLOWED_SSENTEZO_HOSTS.has(u.hostname)) {
       return 'https://wallet.ssentezo.com/api';
+    }
+    const cleanPath = u.pathname.replace(/\/+$/, '');
+    if (!cleanPath || cleanPath === '') {
+      u.pathname = '/api';
     }
     return u.toString().replace(/\/+$/, '');
   } catch {
@@ -76,7 +105,9 @@ function getSsentezoBaseUrl(): string {
 }
 
 function readSecretEnv(name: string): string {
-  const raw = (process.env[name] || '').trim();
+  const raw = (process.env[name] || '')
+    .replace(/[\u200B-\u200D\uFEFF\r\n\t]/g, '')
+    .trim();
   return raw.replace(/^["'](.*)["']$/, '$1').trim();
 }
 
@@ -95,6 +126,44 @@ function getSsentezoHeaders(): Record<string, string> {
   };
 }
 
+function extractSsentezoErrorParts(
+  json: {
+    message?: string;
+    error?: string;
+    errorCode?: string;
+    code?: string;
+    error_code?: string;
+  },
+  fallback: string,
+) {
+  const rawMsg = json.message || json.error || fallback;
+  const code = json.errorCode || json.code || json.error_code || '';
+  const host = (() => {
+    try {
+      return new URL(getSsentezoBaseUrl()).hostname;
+    } catch {
+      return 'wallet.ssentezo.com';
+    }
+  })();
+  return { rawMsg, code, host };
+}
+
+function isInvalidIpError(
+  json: {
+    message?: string;
+    error?: string;
+    errorCode?: string;
+    code?: string;
+    error_code?: string;
+  },
+  fallback: string,
+): boolean {
+  const { rawMsg, code } = extractSsentezoErrorParts(json, fallback);
+  return /invalid[\s_]*ip|ip[\s_]*not[\s_]*(allowed|whitelisted|authorized)/i.test(
+    `${rawMsg} ${code}`,
+  );
+}
+
 function formatSsentezoError(
   status: number,
   json: {
@@ -105,22 +174,19 @@ function formatSsentezoError(
     error_code?: string;
   },
   fallback: string,
+  outboundIp?: string | null,
 ): string {
-  const rawMsg = json.message || json.error || fallback;
-  const code = json.errorCode || json.code || json.error_code || '';
-  const host = (() => {
-    try {
-      return new URL(getSsentezoBaseUrl()).hostname;
-    } catch {
-      return 'wallet.ssentezo.com';
-    }
-  })();
+  const { rawMsg, code, host } = extractSsentezoErrorParts(json, fallback);
 
-  if (code === 'ORGANIZATION_SUSPENDED') {
-    return `Ssentezo rejected the request (${code}): your Ssentezo organization is currently suspended. Contact Ssentezo support to reactivate it.`;
+  if (/ORGANIZATION_SUSPENDED/i.test(`${rawMsg} ${code}`)) {
+    return `Ssentezo rejected the request (${code || 'ORGANIZATION_SUSPENDED'}): your Ssentezo organization is currently suspended. Contact Ssentezo support to reactivate it.`;
   }
-  if (code === 'INVALID_IP_ADDRESS') {
-    return `Ssentezo blocked this server IP (INVALID_IP_ADDRESS on ${host}). If you just published the app, your live server uses a different outbound IP than preview — open Admin Dashboard → Settings → Test Ssentezo Connection to see the exact IP to whitelist at wallet.ssentezo.com.`;
+  if (isInvalidIpError(json, fallback)) {
+    const ipPart = outboundIp ? ` (${outboundIp})` : '';
+    const actionPart = outboundIp
+      ? `Whitelist ${outboundIp} in your Ssentezo dashboard at wallet.ssentezo.com (keep any existing preview IP, or ask Ssentezo support to allow dynamic Cloud Run IPs).`
+      : 'Open Admin Dashboard → Settings to view this server’s outbound IP and whitelist it at wallet.ssentezo.com.';
+    return `Ssentezo blocked this server’s IP${ipPart} on ${host} (HTTP ${status} INVALID_IP_ADDRESS). Your API credentials are valid — ${actionPart}`;
   }
   if (
     status === 401 ||
@@ -136,10 +202,42 @@ function formatSsentezoError(
     if (/^basic\s/i.test(userVal) || /^basic\s/i.test(keyVal)) {
       hints.push('remove the "Basic " prefix — paste the raw API User and API Key');
     }
-    const hintStr = hints.length ? ` Issues noticed: ${hints.join('; ')}.` : '';
+    if (/INVALID_USER_OR_KEY/i.test(`${rawMsg} ${code}`)) {
+      hints.push(
+        `confirm these keys belong to ${host} (not ${
+          host === 'wallet.ssentezo.com' ? 'sandbox devwallet.ssentezo.com' : 'live wallet.ssentezo.com'
+        }) and were not regenerated`,
+      );
+    }
+    const hintStr = hints.length ? ` ${hints.join('; ')}.` : '';
     return `${rawMsg} [HTTP ${status}${code ? ` · ${code}` : ''} on ${host} · user len ${userVal.length}, key len ${keyVal.length}].${hintStr}`;
   }
   return code ? `${rawMsg} (${code})` : rawMsg;
+}
+
+async function formatSsentezoErrorWithIp(
+  status: number,
+  json: {
+    message?: string;
+    error?: string;
+    errorCode?: string;
+    code?: string;
+    error_code?: string;
+  },
+  fallback: string,
+): Promise<{ message: string; code?: string; outboundIp?: string | null }> {
+  if (isInvalidIpError(json, fallback)) {
+    const outboundIp = await fetchServerOutboundIp();
+    return {
+      message: formatSsentezoError(status, json, fallback, outboundIp),
+      code: 'INVALID_IP_ADDRESS',
+      outboundIp,
+    };
+  }
+  return {
+    message: formatSsentezoError(status, json, fallback),
+    code: json.errorCode || json.code || json.error_code,
+  };
 }
 
 function normalizeSsentezoStatus(raw: unknown): PendingTx['status'] {
@@ -153,16 +251,24 @@ function normalizeSsentezoStatus(raw: unknown): PendingTx['status'] {
   return 'PENDING';
 }
 
+let cachedOutboundIp: { value: string | null; expiresAt: number } | null = null;
+
 async function fetchServerOutboundIp(): Promise<string | null> {
+  if (cachedOutboundIp && Date.now() < cachedOutboundIp.expiresAt) {
+    return cachedOutboundIp.value;
+  }
   try {
     const resp = await fetch('https://api.ipify.org?format=json', {
       signal: AbortSignal.timeout(4000),
     });
     if (!resp.ok) return null;
     const json = (await resp.json().catch(() => ({}))) as { ip?: unknown };
-    return typeof json.ip === 'string' && /^[0-9a-fA-F.:]{3,45}$/.test(json.ip)
-      ? json.ip
-      : null;
+    const ip =
+      typeof json.ip === 'string' && /^[0-9a-fA-F.:]{3,45}$/.test(json.ip)
+        ? json.ip
+        : null;
+    cachedOutboundIp = { value: ip, expiresAt: Date.now() + 60 * 1000 };
+    return ip;
   } catch {
     return null;
   }
@@ -291,6 +397,9 @@ const adminUnlockSessions = new Map<string, { uid: string; expiresAt: number }>(
 const PASSCODE_WINDOW_MS = 15 * 60 * 1000;
 const MAX_PASSCODE_FAILURES = 5;
 const adminPasscodeAttempts = new Map<string, { count: number; resetAt: number }>();
+const momoWebhookHits = new Map<string, { count: number; resetAt: number }>();
+const MOMO_RATE_WINDOW_MS = 60 * 1000;
+const MAX_MOMO_HITS_PER_MIN = 60;
 
 function hashPasscode(passcode: string): Promise<string> {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -397,6 +506,70 @@ function clearPasscodeFailures(uid: string): void {
   adminPasscodeAttempts.delete(uid);
 }
 
+function getClientIpKey(req: Request): string {
+  const raw = String(req.ip || req.socket.remoteAddress || 'unknown').trim();
+  return raw.slice(0, 64) || 'unknown';
+}
+
+function checkMomoWebhookRateLimit(req: Request): boolean {
+  const now = Date.now();
+  const key = getClientIpKey(req);
+  const entry = momoWebhookHits.get(key);
+  if (!entry || entry.resetAt <= now) {
+    if (momoWebhookHits.size >= 500) {
+      for (const [k, v] of momoWebhookHits) {
+        if (v.resetAt <= now) momoWebhookHits.delete(k);
+      }
+    }
+    momoWebhookHits.set(key, { count: 1, resetAt: now + MOMO_RATE_WINDOW_MS });
+    return true;
+  }
+  if (entry.count >= MAX_MOMO_HITS_PER_MIN) return false;
+  entry.count += 1;
+  return true;
+}
+
+function requireAdminUnlocked(req: AuthedRequest, res: Response, next: NextFunction): void {
+  if (!isAdminUser(req.auth)) {
+    res.status(403).json({ error: 'Admin access required.' });
+    return;
+  }
+  if (!isAdminUnlockTokenValid(req.auth!.uid, req.headers['x-admin-unlock'])) {
+    res.status(403).json({
+      error: 'Admin dashboard is locked. Enter your admin passcode to continue.',
+      passcodeRequired: true,
+    });
+    return;
+  }
+  next();
+}
+
+function countActiveAdminSessions(): number {
+  const now = Date.now();
+  let count = 0;
+  for (const [k, v] of adminUnlockSessions) {
+    if (v.expiresAt <= now) {
+      adminUnlockSessions.delete(k);
+    } else {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function countRecentPasscodeFailures(): number {
+  const now = Date.now();
+  let total = 0;
+  for (const [k, v] of adminPasscodeAttempts) {
+    if (v.resetAt <= now) {
+      adminPasscodeAttempts.delete(k);
+    } else {
+      total += v.count;
+    }
+  }
+  return total;
+}
+
 // In-memory transaction tracking map (bounded to prevent unbounded growth)
 const txStore = new Map<string, PendingTx>();
 const MAX_TX_STORE = 500;
@@ -424,6 +597,10 @@ async function fetchSsentezoStatus(externalReference: string) {
   const json = (await resp.json().catch(() => ({}))) as {
     response?: string;
     message?: string;
+    error?: string;
+    errorCode?: string;
+    code?: string;
+    error_code?: string;
     data?: {
       transactionStatus?: string;
       ssentezoWalletReference?: string;
@@ -454,7 +631,20 @@ function recordWebhookEventId(eventId: string): boolean {
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  // Baseline security headers (safe for iframe previews and Firebase signInWithPopup)
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
 
   // Webhook route MUST receive raw body for HMAC-SHA256 verification
   app.post(
@@ -541,6 +731,41 @@ async function startServer() {
 
   app.use(express.json({ limit: '128kb' }));
 
+  // Unsigned callback endpoint for Ssentezo deposit success_callback / failure_callback
+  // (Per Ssentezo docs, deposit callbacks are unsigned single POSTs — never trust payload alone!)
+  app.post('/api/ssentezo/callback', async (req: Request, res: Response) => {
+    const body = (req.body || {}) as {
+      externalReference?: string;
+      externalId?: string;
+      data?: { externalReference?: string; externalId?: string };
+    };
+    const extRef = String(
+      body.data?.externalReference ||
+        body.data?.externalId ||
+        body.externalReference ||
+        body.externalId ||
+        '',
+    ).trim();
+
+    if (/^[A-Za-z0-9_\-]{3,80}$/.test(extRef) && isSsentezoConfigured()) {
+      try {
+        const { ok, json } = await fetchSsentezoStatus(extRef);
+        const data = json.data;
+        if (ok && data) {
+          const existing = txStore.get(extRef);
+          if (existing) {
+            existing.status = normalizeSsentezoStatus(data.transactionStatus);
+            existing.ssentezoWalletReference = data.ssentezoWalletReference || null;
+            existing.financialTransactionId = data.financialTransactionId || null;
+          }
+        }
+      } catch {
+        // Acknowledge callback cleanly; client polling verifies directly too
+      }
+    }
+    res.status(200).json({ received: true });
+  });
+
   // Check whether Ssentezo keys are configured (boolean only, never leaks secrets)
   app.get('/api/ssentezo/config', (_req: Request, res: Response) => {
     res.json({
@@ -592,8 +817,11 @@ async function startServer() {
 
     const appUrl = (process.env.APP_URL || '').trim();
     const callbackUrl =
-      appUrl.startsWith('https://') && !appUrl.includes('MY_APP_URL')
-        ? `${appUrl.replace(/\/+$/, '')}/api/ssentezo/webhook`
+      appUrl.startsWith('https://') &&
+      !appUrl.includes('MY_APP_URL') &&
+      !appUrl.includes('localhost') &&
+      !appUrl.includes('127.0.0.1')
+        ? `${appUrl.replace(/\/+$/, '')}/api/ssentezo/callback`
         : undefined;
 
     const depositPayload: Record<string, unknown> = {
@@ -602,9 +830,11 @@ async function startServer() {
       amount: plan.amountUgx,
       currency: 'UGX',
       reason: `Kisakye Digital Gadgets ${plan.label} - ${shopLabel}`,
+      name: shopLabel,
     };
     if (callbackUrl) {
       depositPayload.success_callback = callbackUrl;
+      depositPayload.failure_callback = callbackUrl;
     }
 
     try {
@@ -630,12 +860,15 @@ async function startServer() {
       };
 
       if (!resp.ok || json.response === 'ERROR') {
+        const formatted = await formatSsentezoErrorWithIp(
+          resp.status,
+          json,
+          'Ssentezo rejected the payment request.',
+        );
         res.status(resp.status >= 400 && resp.status < 600 ? resp.status : 502).json({
-          error: formatSsentezoError(
-            resp.status,
-            json,
-            'Ssentezo rejected the payment request.',
-          ),
+          error: formatted.message,
+          ...(formatted.code ? { code: formatted.code } : {}),
+          ...(formatted.outboundIp ? { outboundIp: formatted.outboundIp } : {}),
         });
         return;
       }
@@ -720,8 +953,15 @@ async function startServer() {
             });
             return;
           }
-          res.status(502).json({
-            error: msg || 'Could not retrieve transaction status from Ssentezo.',
+          const formatted = await formatSsentezoErrorWithIp(
+            httpStatus,
+            json,
+            'Could not retrieve transaction status from Ssentezo.',
+          );
+          res.status(httpStatus >= 400 && httpStatus < 600 ? httpStatus : 502).json({
+            error: formatted.message,
+            ...(formatted.code ? { code: formatted.code } : {}),
+            ...(formatted.outboundIp ? { outboundIp: formatted.outboundIp } : {}),
           });
           return;
         }
@@ -770,10 +1010,38 @@ async function startServer() {
     });
   });
 
+  // Admin-only: Security & system readiness summary (never returns secret values)
+  app.get('/api/admin/security-overview', requireAuth, requireAdminUnlocked, (_req: AuthedRequest, res: Response) => {
+    const passcodeSource = getAdminPasscodeSource();
+    res.json({
+      adminEmail: ADMIN_EMAIL,
+      passcodeSource,
+      passcodeTtlMinutes: Math.round(ADMIN_UNLOCK_TTL_MS / 60000),
+      activeUnlockSessions: countActiveAdminSessions(),
+      recentFailedPasscodeAttempts: countRecentPasscodeFailures(),
+      ssentezoConfigured: isSsentezoConfigured(),
+      ssentezoWebhookConfigured: Boolean(readSecretEnv('SSENTEZO_WEBHOOK_SECRET')),
+      pesapalConfigured: Boolean(
+        readSecretEnv('PESAPAL_CONSUMER_KEY') && readSecretEnv('PESAPAL_CONSUMER_SECRET'),
+      ),
+      momoAutoSyncConfigured: Boolean(readSecretEnv('MOMO_WEBHOOK_SECRET')),
+      emailConfigured: Boolean(readSecretEnv('RESEND_API_KEY')),
+      twaConfigured: Boolean(
+        readSecretEnv('TWA_PACKAGE_NAME') && readSecretEnv('TWA_SHA256_FINGERPRINTS'),
+      ),
+    });
+  });
+
   // Admin-only: One-time first-run passcode setup (only when ADMIN_PASSCODE env is unset and unclaimed)
   app.post('/api/admin/passcode/setup', requireAuth, async (req: AuthedRequest, res: Response) => {
     if (!isAdminUser(req.auth)) {
       res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    const ipKey = `setup-ip:${getClientIpKey(req)}`;
+    const ipRate = checkPasscodeRateLimit(ipKey);
+    if (!ipRate.allowed) {
+      res.status(429).json({ error: 'Too many requests. Please try again later.' });
       return;
     }
     if (getAdminPasscodeSource() !== 'none') {
@@ -784,8 +1052,8 @@ async function startServer() {
     }
     const body = (req.body || {}) as { passcode?: unknown };
     const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
-    if (passcode.length < 4 || passcode.length > 64) {
-      res.status(400).json({ error: 'Passcode must be between 4 and 64 characters.' });
+    if (passcode.length < 8 || passcode.length > 64) {
+      res.status(400).json({ error: 'Passcode must be between 8 and 64 characters.' });
       return;
     }
     try {
@@ -796,6 +1064,7 @@ async function startServer() {
       }
       claimedAdminPasscodeHash = hashed;
       clearPasscodeFailures(req.auth!.uid);
+      clearPasscodeFailures(ipKey);
       const unlockToken = createAdminUnlockToken(req.auth!.uid);
       res.json({ unlocked: true, unlockToken, source: 'claimed' });
     } catch {
@@ -803,16 +1072,19 @@ async function startServer() {
     }
   });
 
-  // Admin-only: Verify secondary admin passcode (rate-limited, timing-safe)
+  // Admin-only: Verify secondary admin passcode (UID + IP rate-limited, timing-safe)
   app.post('/api/admin/passcode/verify', requireAuth, async (req: AuthedRequest, res: Response) => {
     if (!isAdminUser(req.auth)) {
       res.status(403).json({ error: 'Admin access required.' });
       return;
     }
     const uid = req.auth!.uid;
-    const rate = checkPasscodeRateLimit(uid);
-    if (!rate.allowed) {
-      const mins = Math.max(1, Math.ceil((rate.retryAfterSec || 60) / 60));
+    const ipKey = `verify-ip:${getClientIpKey(req)}`;
+    const uidRate = checkPasscodeRateLimit(uid);
+    const ipRate = checkPasscodeRateLimit(ipKey);
+    if (!uidRate.allowed || !ipRate.allowed) {
+      const retrySec = Math.max(uidRate.retryAfterSec || 0, ipRate.retryAfterSec || 0, 60);
+      const mins = Math.max(1, Math.ceil(retrySec / 60));
       res.status(429).json({
         error: `Too many incorrect attempts. Try again in ${mins} minute${mins === 1 ? '' : 's'}.`,
       });
@@ -839,11 +1111,13 @@ async function startServer() {
 
     if (!valid) {
       recordPasscodeFailure(uid);
+      recordPasscodeFailure(ipKey);
       res.status(401).json({ error: 'Incorrect admin passcode. Please try again.' });
       return;
     }
 
     clearPasscodeFailures(uid);
+    clearPasscodeFailures(ipKey);
     const unlockToken = createAdminUnlockToken(uid);
     res.json({ unlocked: true, unlockToken, source });
   });
@@ -865,11 +1139,7 @@ async function startServer() {
   });
 
   // Admin-only: Read Ssentezo Wallet UGX balance
-  app.get('/api/ssentezo/balance', requireAuth, async (req: AuthedRequest, res: Response) => {
-    if (!isAdminUser(req.auth)) {
-      res.status(403).json({ error: 'Admin access required.' });
-      return;
-    }
+  app.get('/api/ssentezo/balance', requireAuth, requireAdminUnlocked, async (_req: AuthedRequest, res: Response) => {
     if (!isSsentezoConfigured()) {
       res.json({ configured: false });
       return;
@@ -893,13 +1163,16 @@ async function startServer() {
         data?: unknown;
       };
       if (!resp.ok || json.response === 'ERROR') {
-        res.status(502).json({
+        const formatted = await formatSsentezoErrorWithIp(
+          resp.status,
+          json,
+          'Could not fetch Ssentezo balance.',
+        );
+        res.status(resp.status >= 400 && resp.status < 600 ? resp.status : 502).json({
           configured: true,
-          error: formatSsentezoError(
-            resp.status,
-            json,
-            'Could not fetch Ssentezo balance.',
-          ),
+          error: formatted.message,
+          ...(formatted.code ? { code: formatted.code } : {}),
+          ...(formatted.outboundIp ? { outboundIp: formatted.outboundIp } : {}),
         });
         return;
       }
@@ -910,11 +1183,7 @@ async function startServer() {
   });
 
   // Admin-only: Live connection & outbound IP diagnostics for published vs preview debugging
-  app.get('/api/ssentezo/diagnostics', requireAuth, async (req: AuthedRequest, res: Response) => {
-    if (!isAdminUser(req.auth)) {
-      res.status(403).json({ error: 'Admin access required.' });
-      return;
-    }
+  app.get('/api/ssentezo/diagnostics', requireAuth, requireAdminUnlocked, async (_req: AuthedRequest, res: Response) => {
 
     const configured = isSsentezoConfigured();
     const webhookConfigured = Boolean(readSecretEnv('SSENTEZO_WEBHOOK_SECRET'));
@@ -958,17 +1227,42 @@ async function startServer() {
         error_code?: string;
       };
       if (!resp.ok || json.response === 'ERROR') {
+        let extraHint = '';
+        const errCode = `${json.errorCode || json.code || json.error_code || ''} ${json.message || json.error || ''}`;
+        if (/INVALID_USER_OR_KEY/i.test(errCode)) {
+          const altBaseUrl =
+            host === 'wallet.ssentezo.com'
+              ? 'https://devwallet.ssentezo.com/api'
+              : 'https://wallet.ssentezo.com/api';
+          const altHost = new URL(altBaseUrl).hostname;
+          try {
+            const altResp = await fetch(`${altBaseUrl}/acc_balance`, {
+              method: 'POST',
+              headers: getSsentezoHeaders(),
+              body: JSON.stringify({ currency: 'UGX' }),
+              signal: AbortSignal.timeout(8000),
+            });
+            const altJson = (await altResp.json().catch(() => ({}))) as { response?: string };
+            if (altResp.ok && altJson.response !== 'ERROR') {
+              extraHint = ` IMPORTANT: These keys ARE VALID on ${altHost}! Update SSENTEZO_BASE_URL to ${altBaseUrl} (or paste keys from ${host}) in Settings → Secrets.`;
+            }
+          } catch {
+            // Ignore probe failure
+          }
+        }
         res.json({
           configured: true,
           host,
           outboundIp,
           webhookConfigured,
           balanceOk: false,
-          balanceMessage: formatSsentezoError(
-            resp.status,
-            json,
-            `Ssentezo returned HTTP ${resp.status}.`,
-          ),
+          balanceMessage:
+            formatSsentezoError(
+              resp.status,
+              json,
+              `Ssentezo returned HTTP ${resp.status}.`,
+              outboundIp,
+            ) + extraHint,
         });
         return;
       }
@@ -995,17 +1289,1355 @@ async function startServer() {
     }
   });
 
+  // --- Pesapal API 3.0 Integration (MTN MoMo, Airtel Money & Cards — no IP whitelist required) ---
+  interface PesapalPendingTx {
+    orderTrackingId: string;
+    merchantReference: string;
+    uid: string;
+    plan: PlanId;
+    amountUgx: number;
+    durationDays: number;
+    status: 'PENDING' | 'SUCCEEDED' | 'FAILED';
+    confirmationCode: string | null;
+    paymentMethod: string | null;
+    createdAt: number;
+  }
+
+  const pesapalTxStore = new Map<string, PesapalPendingTx>();
+  const MAX_PESAPAL_TX_STORE = 500;
+  let cachedPesapalToken: { token: string; expiresAt: number; baseUrl: string } | null = null;
+  const cachedPesapalIpnIds = new Map<string, string>();
+
+  function getPesapalEnv(): 'live' | 'sandbox' {
+    const raw = readSecretEnv('PESAPAL_ENV').toLowerCase();
+    return raw === 'sandbox' ? 'sandbox' : 'live';
+  }
+
+  function getPesapalBaseUrl(): string {
+    return getPesapalEnv() === 'sandbox'
+      ? 'https://cybqa.pesapal.com/pesapalv3'
+      : 'https://pay.pesapal.com/v3';
+  }
+
+  function isPesapalConfigured(): boolean {
+    return Boolean(
+      readSecretEnv('PESAPAL_CONSUMER_KEY') && readSecretEnv('PESAPAL_CONSUMER_SECRET'),
+    );
+  }
+
+  function recordPesapalTx(tx: PesapalPendingTx) {
+    if (pesapalTxStore.size >= MAX_PESAPAL_TX_STORE) {
+      const oldestKey = pesapalTxStore.keys().next().value;
+      if (oldestKey) pesapalTxStore.delete(oldestKey);
+    }
+    pesapalTxStore.set(tx.orderTrackingId, tx);
+  }
+
+  function resolvePublicOrigin(req: Request): string {
+    const envUrl = (process.env.APP_URL || '').trim();
+    if (
+      envUrl.startsWith('https://') &&
+      !envUrl.includes('MY_APP_URL') &&
+      !envUrl.includes('localhost') &&
+      !envUrl.includes('127.0.0.1')
+    ) {
+      return envUrl.replace(/\/+$/, '');
+    }
+    const host = String(req.get('host') || '').trim();
+    const proto = req.protocol === 'https' || req.get('x-forwarded-proto') === 'https' ? 'https' : 'http';
+    return `${proto}://${host}`.replace(/\/+$/, '');
+  }
+
+  async function getPesapalToken(): Promise<string> {
+    const baseUrl = getPesapalBaseUrl();
+    if (
+      cachedPesapalToken &&
+      cachedPesapalToken.baseUrl === baseUrl &&
+      Date.now() < cachedPesapalToken.expiresAt
+    ) {
+      return cachedPesapalToken.token;
+    }
+    const resp = await fetch(`${baseUrl}/api/Auth/RequestToken`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        consumer_key: readSecretEnv('PESAPAL_CONSUMER_KEY'),
+        consumer_secret: readSecretEnv('PESAPAL_CONSUMER_SECRET'),
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const json = (await resp.json().catch(() => ({}))) as {
+      token?: string;
+      expiryDate?: string;
+      error?: { message?: string; code?: string };
+      message?: string;
+    };
+    if (!resp.ok || !json.token) {
+      const errMsg =
+        json.error?.message ||
+        json.message ||
+        `Pesapal authentication failed (HTTP ${resp.status}). Check PESAPAL_CONSUMER_KEY and PESAPAL_CONSUMER_SECRET.`;
+      throw new Error(errMsg);
+    }
+    const parsedExpiry = json.expiryDate ? Date.parse(json.expiryDate) : NaN;
+    const expiresAt = Number.isFinite(parsedExpiry)
+      ? Math.max(Date.now() + 30000, parsedExpiry - 60000)
+      : Date.now() + 4 * 60 * 1000;
+    cachedPesapalToken = { token: json.token, expiresAt, baseUrl };
+    return json.token;
+  }
+
+  async function ensurePesapalIpnId(origin: string, token: string): Promise<string> {
+    const ipnUrl = `${origin}/api/pesapal/ipn`;
+    const cached = cachedPesapalIpnIds.get(ipnUrl);
+    if (cached) return cached;
+
+    const baseUrl = getPesapalBaseUrl();
+    const resp = await fetch(`${baseUrl}/api/URLSetup/RegisterIPN`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        url: ipnUrl,
+        ipn_notification_type: 'GET',
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const json = (await resp.json().catch(() => ({}))) as {
+      ipn_id?: string;
+      error?: { message?: string };
+      message?: string;
+    };
+    if (!resp.ok || !json.ipn_id) {
+      throw new Error(
+        json.error?.message ||
+          json.message ||
+          `Could not register Pesapal IPN URL (HTTP ${resp.status}).`,
+      );
+    }
+    cachedPesapalIpnIds.set(ipnUrl, json.ipn_id);
+    return json.ipn_id;
+  }
+
+  function normalizePesapalStatus(statusCode: unknown, description: unknown): PesapalPendingTx['status'] {
+    const code = Number(statusCode);
+    const desc = String(description || '').trim().toUpperCase();
+    if (code === 1 || desc === 'COMPLETED' || desc === 'SUCCESS' || desc === 'SUCCEEDED') {
+      return 'SUCCEEDED';
+    }
+    if (code === 2 || code === 3 || desc === 'FAILED' || desc === 'REVERSED' || desc === 'CANCELLED') {
+      return 'FAILED';
+    }
+    return 'PENDING';
+  }
+
+  async function fetchPesapalStatus(orderTrackingId: string) {
+    const token = await getPesapalToken();
+    const baseUrl = getPesapalBaseUrl();
+    const resp = await fetch(
+      `${baseUrl}/api/Transactions/GetTransactionStatus?orderTrackingId=${encodeURIComponent(orderTrackingId)}`,
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        signal: AbortSignal.timeout(15000),
+      },
+    );
+    const json = (await resp.json().catch(() => ({}))) as {
+      payment_method?: string;
+      amount?: number;
+      confirmation_code?: string;
+      payment_status_description?: string;
+      status_code?: number;
+      merchant_reference?: string;
+      currency?: string;
+      description?: string;
+      message?: string;
+      error?: { message?: string; code?: string };
+    };
+    return { ok: resp.ok, status: resp.status, json };
+  }
+
+  app.get('/api/pesapal/config', (_req: Request, res: Response) => {
+    res.json({
+      configured: isPesapalConfigured(),
+      env: getPesapalEnv(),
+      provider: 'pesapal',
+      currency: 'UGX',
+    });
+  });
+
+  app.post('/api/pesapal/submit-order', requireAuth, async (req: AuthedRequest, res: Response) => {
+    if (!isPesapalConfigured()) {
+      res.status(503).json({
+        error:
+          'Pesapal credentials are not configured yet. Add PESAPAL_CONSUMER_KEY and PESAPAL_CONSUMER_SECRET in Settings → Secrets.',
+        code: 'NOT_CONFIGURED',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      plan?: string;
+      phone?: string;
+      sellerShopName?: string;
+    };
+
+    const planId = String(body.plan || '') as PlanId;
+    const plan = PLAN_SPECS[planId];
+    if (!plan) {
+      res.status(400).json({ error: 'Select a valid plan (daily, weekly, or monthly).' });
+      return;
+    }
+
+    const phoneCleaned = String(body.phone || '').replace(/[\s\-()]/g, '');
+    const shopLabel = String(body.sellerShopName || 'Kisakye Seller')
+      .replace(/[^A-Za-z0-9\s\-_]/g, '')
+      .trim()
+      .slice(0, 40);
+    const randSuffix = crypto.randomBytes(2).toString('hex').toUpperCase();
+    const merchantReference = `KDG-PP-${plan.id.toUpperCase()}-${Date.now().toString().slice(-8)}-${randSuffix}`;
+
+    const origin = resolvePublicOrigin(req);
+    const callbackUrl = `${origin}/?pesapal_callback=1`;
+
+    try {
+      const token = await getPesapalToken();
+      const ipnId = await ensurePesapalIpnId(origin, token);
+      const baseUrl = getPesapalBaseUrl();
+
+      const resp = await fetch(`${baseUrl}/api/Transactions/SubmitOrderRequest`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          id: merchantReference,
+          currency: 'UGX',
+          amount: plan.amountUgx,
+          description: `Kisakye Digital Gadgets ${plan.label} - ${shopLabel}`,
+          callback_url: callbackUrl,
+          notification_id: ipnId,
+          billing_address: {
+            email_address: req.auth!.email || '',
+            phone_number: phoneCleaned,
+            country_code: 'UG',
+            first_name: shopLabel.split(' ')[0] || 'Seller',
+            middle_name: '',
+            last_name: shopLabel.split(' ').slice(1).join(' ') || 'Shop',
+            line_1: '',
+            line_2: '',
+            city: 'Kampala',
+            state: '',
+            postal_code: '',
+            zip_code: '',
+          },
+        }),
+        signal: AbortSignal.timeout(20000),
+      });
+
+      const json = (await resp.json().catch(() => ({}))) as {
+        order_tracking_id?: string;
+        merchant_reference?: string;
+        redirect_url?: string;
+        error?: { message?: string; code?: string };
+        message?: string;
+      };
+
+      if (!resp.ok || !json.order_tracking_id || !json.redirect_url) {
+        res.status(resp.status >= 400 && resp.status < 600 ? resp.status : 502).json({
+          error:
+            json.error?.message ||
+            json.message ||
+            `Pesapal rejected the order request (HTTP ${resp.status}).`,
+        });
+        return;
+      }
+
+      recordPesapalTx({
+        orderTrackingId: json.order_tracking_id,
+        merchantReference: json.merchant_reference || merchantReference,
+        uid: req.auth!.uid,
+        plan: plan.id,
+        amountUgx: plan.amountUgx,
+        durationDays: plan.durationDays,
+        status: 'PENDING',
+        confirmationCode: null,
+        paymentMethod: null,
+        createdAt: Date.now(),
+      });
+
+      res.json({
+        orderTrackingId: json.order_tracking_id,
+        merchantReference: json.merchant_reference || merchantReference,
+        redirectUrl: json.redirect_url,
+        plan: plan.id,
+        amountUgx: plan.amountUgx,
+        durationDays: plan.durationDays,
+        env: getPesapalEnv(),
+      });
+    } catch (err) {
+      const isTimeout = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      res.status(isTimeout ? 504 : 502).json({
+        error: isTimeout
+          ? 'Pesapal took too long to respond. Please try again in a moment.'
+          : err instanceof Error
+          ? err.message
+          : 'Unable to reach Pesapal right now.',
+      });
+    }
+  });
+
+  app.get('/api/pesapal/status/:orderTrackingId', requireAuth, async (req: AuthedRequest, res: Response) => {
+    if (!isPesapalConfigured()) {
+      res.status(503).json({
+        error: 'Pesapal credentials are not configured yet.',
+        code: 'NOT_CONFIGURED',
+      });
+      return;
+    }
+
+    const orderTrackingId = String(req.params.orderTrackingId || '').trim();
+    if (!/^[A-Za-z0-9_\-]{6,100}$/.test(orderTrackingId)) {
+      res.status(400).json({ error: 'Invalid Pesapal tracking ID.' });
+      return;
+    }
+
+    const tracked = pesapalTxStore.get(orderTrackingId);
+    if (tracked && tracked.uid !== req.auth!.uid && !isAdminUser(req.auth)) {
+      res.status(403).json({ error: 'Forbidden.' });
+      return;
+    }
+
+    try {
+      const { ok, json } = await fetchPesapalStatus(orderTrackingId);
+      if (!ok) {
+        res.status(502).json({
+          error: json.error?.message || json.message || 'Could not retrieve Pesapal payment status.',
+        });
+        return;
+      }
+
+      const status = normalizePesapalStatus(json.status_code, json.payment_status_description);
+      const amount = Number(json.amount || 0);
+      const currency = String(json.currency || '').toUpperCase();
+      const amountMatches = tracked ? amount >= tracked.amountUgx : amount >= 1000;
+      const verified = status === 'SUCCEEDED' && currency === 'UGX' && amountMatches;
+
+      if (tracked) {
+        tracked.status = status;
+        tracked.confirmationCode = json.confirmation_code || null;
+        tracked.paymentMethod = json.payment_method || null;
+      }
+
+      res.json({
+        status,
+        verified,
+        orderTrackingId,
+        merchantReference: json.merchant_reference || tracked?.merchantReference || '',
+        amount,
+        currency,
+        paymentMethod: json.payment_method || '',
+        confirmationCode: json.confirmation_code || '',
+        paymentStatusDescription: json.payment_status_description || '',
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to verify payment with Pesapal right now.',
+      });
+    }
+  });
+
+  app.get('/api/pesapal/ipn', async (req: Request, res: Response) => {
+    const orderTrackingId = String(req.query.OrderTrackingId || '').trim();
+    const orderMerchantReference = String(req.query.OrderMerchantReference || '').trim();
+    const orderNotificationType = String(req.query.OrderNotificationType || 'IPNCHANGE').trim();
+
+    if (/^[A-Za-z0-9_\-]{6,100}$/.test(orderTrackingId) && isPesapalConfigured()) {
+      try {
+        const { ok, json } = await fetchPesapalStatus(orderTrackingId);
+        if (ok) {
+          const tracked = pesapalTxStore.get(orderTrackingId);
+          if (tracked) {
+            tracked.status = normalizePesapalStatus(json.status_code, json.payment_status_description);
+            tracked.confirmationCode = json.confirmation_code || null;
+            tracked.paymentMethod = json.payment_method || null;
+          }
+        }
+      } catch {
+        // Still acknowledge IPN to prevent retry storm
+      }
+    }
+
+    res.status(200).json({
+      orderNotificationType,
+      orderTrackingId,
+      orderMerchantReference,
+      status: 200,
+    });
+  });
+
+  app.get('/api/pesapal/diagnostics', requireAuth, requireAdminUnlocked, async (_req: AuthedRequest, res: Response) => {
+    const configured = isPesapalConfigured();
+    const env = getPesapalEnv();
+    const host = new URL(getPesapalBaseUrl()).hostname;
+    if (!configured) {
+      res.json({
+        configured: false,
+        env,
+        host,
+        tokenOk: false,
+        message: 'Add PESAPAL_CONSUMER_KEY and PESAPAL_CONSUMER_SECRET in Settings → Secrets.',
+      });
+      return;
+    }
+    try {
+      await getPesapalToken();
+      res.json({
+        configured: true,
+        env,
+        host,
+        tokenOk: true,
+        message: `Connected & Live on Pesapal (${env}). No IP whitelist required.`,
+      });
+    } catch (err) {
+      res.json({
+        configured: true,
+        env,
+        host,
+        tokenOk: false,
+        message: err instanceof Error ? err.message : 'Unable to authenticate with Pesapal.',
+      });
+    }
+  });
+
+  // --- Direct Mobile Money (0755 576 121) Incoming SMS Receipt Webhook & Matcher ---
+  // Owners can forward real Airtel Money / MTN MoMo SMS alerts from 0755 576 121 to:
+  //   POST /api/momo/incoming  (Header: x-momo-secret: <MOMO_WEBHOOK_SECRET>)
+  //   Body JSON: { "text": "<raw SMS>", "sender": "<optional>" }
+  interface MomoReceipt {
+    txId: string;
+    amountUgx: number;
+    senderPhone: string;
+    provider: 'airtel_money' | 'mtn_momo';
+    receivedAt: number;
+    claimedByUid: string | null;
+    claimedPlan: PlanId | null;
+  }
+
+  const momoReceipts = new Map<string, MomoReceipt>();
+  const MAX_MOMO_RECEIPTS = 500;
+
+  function recordMomoReceipt(receipt: MomoReceipt) {
+    if (momoReceipts.size >= MAX_MOMO_RECEIPTS) {
+      const oldestKey = momoReceipts.keys().next().value;
+      if (oldestKey) momoReceipts.delete(oldestKey);
+    }
+    momoReceipts.set(receipt.txId, receipt);
+  }
+
+  function parseUgandaMomoSms(rawText: string, senderHint = ''): MomoReceipt | null {
+    const text = rawText.replace(/\s+/g, ' ').trim();
+    if (text.length < 10) return null;
+
+    // Extract Transaction ID from common Airtel Money / MTN MoMo SMS formats
+    const tidMatch =
+      text.match(/(?:Financial\s+Transaction\s+Id|Transaction\s*ID|Trans\s*ID|Txn\s*ID|TID|ID)\s*[:#\-]?\s*([A-Z0-9.\-]{6,32})/i) ||
+      text.match(/Ref(?:erence)?\s*[:#\-]?\s*([A-Z0-9.\-]{6,32})/i);
+    if (!tidMatch) return null;
+    const rawTxId = tidMatch[1].replace(/[^A-Za-z0-9_\-]/g, '').toUpperCase().slice(0, 40);
+    if (rawTxId.length < 6) return null;
+
+    // Extract amount in UGX / Shs
+    const amtMatch = text.match(/(?:UGX|USH|USh|Shs\.?)\s*([0-9][0-9,]*)/i) ||
+      text.match(/([0-9][0-9,]*)\s*(?:UGX|USH|Shs\.?)/i);
+    if (!amtMatch) return null;
+    const amountUgx = Number(amtMatch[1].replace(/,/g, ''));
+    if (!Number.isFinite(amountUgx) || amountUgx < 500) return null;
+
+    // Extract Ugandan sender phone if present
+    const phoneMatch = text.match(/(?:\+?256|0)(7[0-9]{8})/);
+    const senderPhone = phoneMatch ? `256${phoneMatch[1]}` : '';
+
+    const combinedLower = `${senderHint} ${text}`.toLowerCase();
+    const provider: 'airtel_money' | 'mtn_momo' =
+      combinedLower.includes('mtn') || combinedLower.includes('momo')
+        ? 'mtn_momo'
+        : 'airtel_money';
+
+    return {
+      txId: rawTxId,
+      amountUgx,
+      senderPhone,
+      provider,
+      receivedAt: Date.now(),
+      claimedByUid: null,
+      claimedPlan: null,
+    };
+  }
+
+  function phoneLast9(raw: string): string {
+    const digits = raw.replace(/\D/g, '');
+    return digits.length >= 9 ? digits.slice(-9) : '';
+  }
+
+  function verifyMomoSecret(req: Request): boolean {
+    const secret = readSecretEnv('MOMO_WEBHOOK_SECRET');
+    if (!secret) return false;
+    // Header-only: never accept webhook secrets in URL query strings (prevents log/proxy leakage)
+    const supplied = String(req.headers['x-momo-secret'] || '').trim();
+    if (!supplied) return false;
+    const a = crypto.createHash('sha256').update(supplied, 'utf8').digest();
+    const b = crypto.createHash('sha256').update(secret, 'utf8').digest();
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  app.get('/api/momo/config', (_req: Request, res: Response) => {
+    res.json({
+      autoSyncConfigured: Boolean(readSecretEnv('MOMO_WEBHOOK_SECRET')),
+      payPhone: '0755576121',
+    });
+  });
+
+  app.post('/api/momo/incoming', (req: Request, res: Response) => {
+    if (!checkMomoWebhookRateLimit(req)) {
+      res.status(429).json({ error: 'Rate limit exceeded. Try again shortly.' });
+      return;
+    }
+    if (!readSecretEnv('MOMO_WEBHOOK_SECRET')) {
+      res.status(503).json({
+        error: 'MOMO_WEBHOOK_SECRET is not configured yet in Settings → Secrets.',
+      });
+      return;
+    }
+    if (!verifyMomoSecret(req)) {
+      res.status(401).json({ error: 'Invalid webhook secret.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      text?: string;
+      message?: string;
+      sms?: string;
+      sender?: string;
+      from?: string;
+      txId?: string;
+      amountUgx?: number;
+      phone?: string;
+    };
+
+    let receipt: MomoReceipt | null = null;
+    if (body.txId && body.amountUgx) {
+      const cleanId = String(body.txId).replace(/[^A-Za-z0-9_\-]/g, '').toUpperCase().slice(0, 40);
+      const amt = Number(body.amountUgx);
+      if (cleanId.length >= 6 && Number.isFinite(amt) && amt >= 500) {
+        const pDigits = String(body.phone || '').replace(/\D/g, '');
+        receipt = {
+          txId: cleanId,
+          amountUgx: Math.round(amt),
+          senderPhone: pDigits.length >= 9 ? `256${pDigits.slice(-9)}` : '',
+          provider: String(body.sender || body.from || '').toLowerCase().includes('mtn')
+            ? 'mtn_momo'
+            : 'airtel_money',
+          receivedAt: Date.now(),
+          claimedByUid: null,
+          claimedPlan: null,
+        };
+      }
+    } else {
+      const smsText = String(body.text || body.message || body.sms || '');
+      const senderHint = String(body.sender || body.from || '');
+      receipt = parseUgandaMomoSms(smsText, senderHint);
+    }
+
+    if (!receipt) {
+      res.status(422).json({
+        error: 'Could not extract a Transaction ID and UGX amount from the message.',
+      });
+      return;
+    }
+
+    if (!momoReceipts.has(receipt.txId)) {
+      recordMomoReceipt(receipt);
+    }
+
+    res.status(200).json({
+      received: true,
+      txId: receipt.txId,
+      amountUgx: receipt.amountUgx,
+      provider: receipt.provider,
+    });
+  });
+
+  app.get('/api/momo/match', requireAuth, (req: AuthedRequest, res: Response) => {
+    const planId = String(req.query.plan || '') as PlanId;
+    const plan = PLAN_SPECS[planId];
+    if (!plan) {
+      res.status(400).json({ error: 'Select a valid plan.' });
+      return;
+    }
+
+    const sellerPhone9 = phoneLast9(String(req.query.phone || ''));
+    const uid = req.auth!.uid;
+    const autoSyncConfigured = Boolean(readSecretEnv('MOMO_WEBHOOK_SECRET'));
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+
+    // Look for the newest unclaimed receipt matching the plan amount (and phone if provided)
+    const candidates = Array.from(momoReceipts.values())
+      .filter((r) => {
+        if (r.receivedAt < cutoff) return false;
+        if (r.amountUgx !== plan.amountUgx) return false;
+        if (r.claimedByUid && r.claimedByUid !== uid) return false;
+        if (sellerPhone9 && r.senderPhone && phoneLast9(r.senderPhone) !== sellerPhone9) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.receivedAt - a.receivedAt);
+
+    const best = candidates[0] || null;
+    if (!best) {
+      res.json({
+        found: false,
+        autoSyncConfigured,
+        message: autoSyncConfigured
+          ? 'No matching payment received on 0755 576 121 yet. Wait a few seconds after sending and tap Refresh again.'
+          : 'Auto-receipt sync is not linked to 0755 576 121 yet. Enter the Transaction ID from your Mobile Money SMS below to proceed.',
+      });
+      return;
+    }
+
+    // Reserve for this seller so two sellers can't grab the same receipt
+    best.claimedByUid = uid;
+    best.claimedPlan = plan.id;
+
+    res.json({
+      found: true,
+      autoSyncConfigured,
+      txId: best.txId,
+      amountUgx: best.amountUgx,
+      provider: best.provider,
+      senderPhone: best.senderPhone,
+      receivedAt: best.receivedAt,
+    });
+  });
+
+  app.get('/api/momo/receipts', requireAuth, requireAdminUnlocked, (_req: AuthedRequest, res: Response) => {
+    const list = Array.from(momoReceipts.values())
+      .sort((a, b) => b.receivedAt - a.receivedAt)
+      .slice(0, 50);
+    res.json({
+      autoSyncConfigured: Boolean(readSecretEnv('MOMO_WEBHOOK_SECRET')),
+      receipts: list,
+    });
+  });
+
+  // =====================================================================
+  // KISAKYE MARKET — AUTOMATED EMAIL NOTIFICATION API ROUTES
+  // =====================================================================
+  const emailRateMap = new Map<string, { count: number; resetAt: number }>();
+  function checkEmailRate(key: string, maxPerMin = 25): boolean {
+    const now = Date.now();
+    const cur = emailRateMap.get(key);
+    if (!cur || cur.resetAt <= now) {
+      if (emailRateMap.size >= 1000) {
+        for (const [k, v] of emailRateMap) {
+          if (v.resetAt <= now) emailRateMap.delete(k);
+        }
+      }
+      emailRateMap.set(key, { count: 1, resetAt: now + 60 * 1000 });
+      return true;
+    }
+    if (cur.count >= maxPerMin) return false;
+    cur.count += 1;
+    return true;
+  }
+
+  function getAppPublicOrigin(req: Request): string {
+    const appUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    if (appUrl.startsWith('https://')) return appUrl;
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    if (host && /^[a-zA-Z0-9.\-:]+$/.test(host) && !host.startsWith('localhost')) {
+      return `https://${host}`;
+    }
+    return 'https://kisakyemarket.online';
+  }
+
+  function shouldSendAdminEvent(event: string): { send: boolean; skipReason?: string } {
+    const isCritical =
+      event === 'payment_failed' ||
+      event === 'refund_requested' ||
+      event === 'suspicious_activity' ||
+      event === 'customer_complaint';
+    if (isCritical) return { send: true };
+    const cfg = getAdminEmailSettings();
+    if (!cfg.nonEssentialEnabled) {
+      return { send: false, skipReason: 'Non-essential admin notifications disabled.' };
+    }
+    if (event === 'new_buyer' && !cfg.newBuyerAlerts) {
+      return { send: false, skipReason: 'New buyer admin alerts disabled.' };
+    }
+    if (event === 'new_seller' && !cfg.newSellerAlerts) {
+      return { send: false, skipReason: 'New seller admin alerts disabled.' };
+    }
+    if (event === 'new_order' && !cfg.newOrderAlerts) {
+      return { send: false, skipReason: 'New order admin alerts disabled.' };
+    }
+    if ((event === 'payment_succeeded' || event === 'sub_payment') && !cfg.paymentAlerts) {
+      return { send: false, skipReason: 'Payment admin alerts disabled.' };
+    }
+    return { send: true };
+  }
+
+  // User email status (verification state + provider readiness)
+  app.get('/api/emails/status', requireAuth, (req: AuthedRequest, res: Response) => {
+    const { configured } = readEmailSecret();
+    const uid = req.auth!.uid;
+    const email = req.auth!.email || '';
+    res.json({
+      configured,
+      email,
+      googleVerified: req.auth!.emailVerified,
+      customLinkVerified: isCustomEmailVerified(uid, email),
+      verified: req.auth!.emailVerified || isCustomEmailVerified(uid, email),
+    });
+  });
+
+  // Send single-use secure email verification link
+  app.post('/api/emails/verification/send', requireAuth, async (req: AuthedRequest, res: Response) => {
+    if (!checkEmailRate(`verify:${req.auth!.uid}`, 5)) {
+      res.status(429).json({ error: 'Too many verification requests. Please wait a minute.' });
+      return;
+    }
+    const email = req.auth!.email || '';
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'No valid email address is attached to this account.' });
+      return;
+    }
+    const tokenRes = createEmailVerificationToken(req.auth!.uid, email);
+    if (!tokenRes.ok) {
+      res.status(429).json({
+        error: `Please wait ${tokenRes.retryAfterSec}s before requesting another verification email.`,
+      });
+      return;
+    }
+    const body = (req.body || {}) as { name?: unknown };
+    const name = String(body.name || email.split('@')[0] || 'Member').slice(0, 100);
+    const verifyUrl = `${getAppPublicOrigin(req)}/api/emails/verification/verify?token=${encodeURIComponent(tokenRes.rawToken)}`;
+    const tpl = buildVerificationEmail(name, verifyUrl);
+    const result = await sendKisakyeEmail({
+      to: email,
+      recipientRole: 'buyer',
+      eventType: 'email_verification',
+      subject: tpl.subject,
+      html: tpl.html,
+    });
+    res.json({ ...result, expiresAt: tokenRes.expiresAt });
+  });
+
+  // Public single-use verification link handler
+  app.get('/api/emails/verification/verify', (req: Request, res: Response) => {
+    const token = String(req.query.token || '');
+    const outcome = consumeEmailVerificationToken(token);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.status(outcome.ok ? 200 : 400).send(
+      renderBrandedEmail({
+        badge: outcome.ok ? 'Verified' : 'Link Invalid',
+        heading: outcome.ok ? 'Email address verified!' : 'Could not verify link',
+        bodyHtml: outcome.ok
+          ? `<p style="margin:0;">Thank you — <strong>${escapeHtml(outcome.email)}</strong> is now verified for Kisakye Market order, payment, and security alerts.</p>`
+          : `<p style="margin:0;">${escapeHtml(outcome.reason)}</p>`,
+        ctaLabel: 'Return to Kisakye Market',
+        ctaUrl: 'https://kisakyemarket.online',
+      }),
+    );
+  });
+
+  // Buyer or Seller welcome email (+ optional admin registration alert)
+  app.post('/api/emails/welcome', requireAuth, async (req: AuthedRequest, res: Response) => {
+    if (!checkEmailRate(`welcome:${req.auth!.uid}`, 6)) {
+      res.status(429).json({ error: 'Rate limit exceeded.' });
+      return;
+    }
+    const body = (req.body || {}) as { role?: unknown; name?: unknown; shopName?: unknown };
+    const role = body.role === 'seller' ? 'seller' : 'buyer';
+    const name = String(body.name || req.auth!.email.split('@')[0] || 'Member').slice(0, 120);
+    const shopName = String(body.shopName || 'Your Shop').slice(0, 80);
+    const to = req.auth!.email || '';
+
+    const tpl = role === 'seller' ? buildSellerWelcomeEmail(name, shopName) : buildBuyerWelcomeEmail(name);
+    const result = await sendKisakyeEmail({
+      to,
+      recipientRole: role,
+      eventType: role === 'seller' ? 'seller_welcome' : 'buyer_welcome',
+      subject: tpl.subject,
+      html: tpl.html,
+      idempotencyKey: `welcome:${role}:${req.auth!.uid}:${role === 'seller' ? shopName.toLowerCase() : 'acct'}`,
+    });
+
+    // Notify admin respecting non-essential toggle
+    const adminEventType = role === 'seller' ? 'new_seller' : 'new_buyer';
+    const adminGate = shouldSendAdminEvent(adminEventType);
+    const adminTpl = buildAdminNotificationEmail(adminEventType, {
+      summary:
+        role === 'seller'
+          ? `New seller "${shopName}" submitted registration.`
+          : `New buyer "${name}" signed up on Kisakye Market.`,
+      actor: role === 'seller' ? `${shopName} (${to})` : `${name} (${to})`,
+      reference: req.auth!.uid.slice(0, 12),
+    });
+    void sendKisakyeEmail({
+      to: ADMIN_EMAIL,
+      recipientRole: 'admin',
+      eventType: `admin_${adminEventType}`,
+      subject: adminTpl.subject,
+      html: adminTpl.html,
+      idempotencyKey: `admin:${adminEventType}:${req.auth!.uid}`,
+      skipReason: adminGate.send ? undefined : adminGate.skipReason,
+    });
+
+    res.json(result);
+  });
+
+  // Customer account & security email (sends strictly to the authenticated user's own email)
+  app.post('/api/emails/account-event', requireAuth, async (req: AuthedRequest, res: Response) => {
+    if (!checkEmailRate(`acct:${req.auth!.uid}`, 10)) {
+      res.status(429).json({ error: 'Rate limit exceeded.' });
+      return;
+    }
+    const body = (req.body || {}) as { event?: unknown; name?: unknown; detail?: unknown; dedupeKey?: unknown };
+    const allowed = [
+      'password_reset',
+      'password_changed',
+      'new_login',
+      'email_changed',
+      'security_alert',
+      'account_suspended',
+      'account_restored',
+    ] as const;
+    const event = allowed.find((e) => e === body.event);
+    if (!event) {
+      res.status(400).json({ error: 'Invalid account event type.' });
+      return;
+    }
+    const to = req.auth!.email || '';
+    const name = String(body.name || to.split('@')[0] || 'Member').slice(0, 120);
+    const detail = String(body.detail || '').slice(0, 240);
+    const tpl = buildAccountSecurityEmail(event, { name, detail });
+    const result = await sendKisakyeEmail({
+      to,
+      recipientRole: 'buyer',
+      eventType: `account_${event}`,
+      subject: tpl.subject,
+      html: tpl.html,
+      idempotencyKey: body.dedupeKey ? `acct:${event}:${req.auth!.uid}:${String(body.dedupeKey).slice(0, 60)}` : undefined,
+    });
+    res.json(result);
+  });
+
+  // Admin-only legacy/direct endpoint + full lifecycle order confirmation endpoint
+  app.post(
+    '/api/orders/send-confirmation',
+    requireAuth,
+    requireAdminUnlocked,
+    async (req: AuthedRequest, res: Response) => {
+      if (!checkEmailRate(`order-admin:${getClientIpKey(req)}`, 40)) {
+        res.status(429).json({ error: 'Too many email requests. Please wait a minute.' });
+        return;
+      }
+      const body = (req.body || {}) as {
+        to?: unknown;
+        event?: unknown;
+        buyerName?: unknown;
+        orderNumber?: unknown;
+        productName?: unknown;
+        productImage?: unknown;
+        itemsSummary?: unknown;
+        itemCount?: unknown;
+        subtotalUgx?: unknown;
+        deliveryFeeUgx?: unknown;
+        totalUgx?: unknown;
+        deliveryAddress?: unknown;
+        paymentMethod?: unknown;
+        paymentStatus?: unknown;
+        status?: unknown;
+        sellerNames?: unknown;
+        courierName?: unknown;
+        trackingRef?: unknown;
+        adminNote?: unknown;
+      };
+      const toEmail = typeof body.to === 'string' ? body.to.trim() : '';
+      if (!isValidEmail(toEmail)) {
+        res.status(400).json({ error: 'No valid customer email address on this order.' });
+        return;
+      }
+      const orderNumber = typeof body.orderNumber === 'string' ? body.orderNumber.trim().slice(0, 24) : '';
+      if (!/^[A-Z0-9\-]{3,24}$/.test(orderNumber)) {
+        res.status(400).json({ error: 'Invalid order number.' });
+        return;
+      }
+      const validEvents: OrderEmailEvent[] = [
+        'placed', 'payment_verified', 'payment_failed', 'confirmed',
+        'seller_accepted', 'preparing', 'dispatched', 'delivered', 'cancelled', 'refunded',
+      ];
+      const event: OrderEmailEvent =
+        validEvents.find((e) => e === body.event) ||
+        (body.status === 'dispatched'
+          ? 'dispatched'
+          : body.status === 'delivered'
+          ? 'delivered'
+          : body.status === 'cancelled'
+          ? 'cancelled'
+          : 'confirmed');
+
+      const tpl = buildOrderEmail(event, {
+        orderNumber,
+        buyerName: String(body.buyerName || 'Valued Customer').slice(0, 120),
+        productName: String(body.productName || '').slice(0, 160),
+        productImage: String(body.productImage || '').slice(0, 400),
+        itemsSummary: String(body.itemsSummary || '').slice(0, 1000),
+        itemCount: Math.max(1, Number(body.itemCount || 1)),
+        subtotalUgx: Number(body.subtotalUgx || 0),
+        deliveryFeeUgx: Number(body.deliveryFeeUgx || 0),
+        totalUgx: Number(body.totalUgx || 0),
+        paymentMethod: String(body.paymentMethod || 'mobile_money'),
+        paymentStatus: String(body.paymentStatus || '').slice(0, 40),
+        orderStatus: String(body.status || event).slice(0, 40),
+        sellerNames: String(body.sellerNames || 'Kisakye Market').slice(0, 200),
+        deliveryAddress: String(body.deliveryAddress || '').slice(0, 200),
+        courierName: String(body.courierName || '').slice(0, 80),
+        trackingRef: String(body.trackingRef || '').slice(0, 60),
+        adminNote: String(body.adminNote || '').slice(0, 400),
+      });
+
+      const result = await sendKisakyeEmail({
+        to: toEmail,
+        recipientRole: 'buyer',
+        eventType: `order_${event}`,
+        subject: tpl.subject,
+        html: tpl.html,
+      });
+      res.json(result);
+    },
+  );
+
+  // Authenticated buyer order-placed email + admin new-order alert
+  app.post('/api/emails/order-placed', requireAuth, async (req: AuthedRequest, res: Response) => {
+    if (!checkEmailRate(`order-placed:${req.auth!.uid}`, 10)) {
+      res.status(429).json({ error: 'Rate limit exceeded.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      orderNumber?: unknown;
+      buyerName?: unknown;
+      productName?: unknown;
+      productImage?: unknown;
+      itemsSummary?: unknown;
+      itemCount?: unknown;
+      subtotalUgx?: unknown;
+      deliveryFeeUgx?: unknown;
+      totalUgx?: unknown;
+      deliveryAddress?: unknown;
+      paymentMethod?: unknown;
+      sellerNames?: unknown;
+    };
+    const orderNumber = typeof body.orderNumber === 'string' ? body.orderNumber.trim().slice(0, 24) : '';
+    if (!/^[A-Z0-9\-]{3,24}$/.test(orderNumber)) {
+      res.status(400).json({ error: 'Invalid order number.' });
+      return;
+    }
+    const buyerEmail = req.auth!.email || '';
+    const buyerName = String(body.buyerName || 'Valued Customer').slice(0, 120);
+    const totalUgx = Number(body.totalUgx || 0);
+    const tpl = buildOrderEmail('placed', {
+      orderNumber,
+      buyerName,
+      productName: String(body.productName || '').slice(0, 160),
+      productImage: String(body.productImage || '').slice(0, 400),
+      itemsSummary: String(body.itemsSummary || '').slice(0, 1000),
+      itemCount: Math.max(1, Number(body.itemCount || 1)),
+      subtotalUgx: Number(body.subtotalUgx || 0),
+      deliveryFeeUgx: Number(body.deliveryFeeUgx || 0),
+      totalUgx,
+      paymentMethod: String(body.paymentMethod || 'mobile_money'),
+      orderStatus: 'pending',
+      sellerNames: String(body.sellerNames || 'Kisakye Market').slice(0, 200),
+      deliveryAddress: String(body.deliveryAddress || '').slice(0, 200),
+    });
+
+    const buyerRes = await sendKisakyeEmail({
+      to: buyerEmail,
+      recipientRole: 'buyer',
+      eventType: 'order_placed',
+      subject: tpl.subject,
+      html: tpl.html,
+      idempotencyKey: `order_placed:${orderNumber}:${req.auth!.uid}`,
+    });
+
+    const adminGate = shouldSendAdminEvent('new_order');
+    const adminTpl = buildAdminNotificationEmail('new_order', {
+      summary: `${buyerName} placed order ${orderNumber} (${String(body.itemsSummary || '').slice(0, 160)}).`,
+      actor: `${buyerName} (${buyerEmail})`,
+      reference: orderNumber,
+      amountUgx: totalUgx,
+      details: String(body.deliveryAddress || '').slice(0, 160),
+    });
+    void sendKisakyeEmail({
+      to: ADMIN_EMAIL,
+      recipientRole: 'admin',
+      eventType: 'admin_new_order',
+      subject: adminTpl.subject,
+      html: adminTpl.html,
+      idempotencyKey: `admin_new_order:${orderNumber}`,
+      skipReason: adminGate.send ? undefined : adminGate.skipReason,
+    });
+
+    res.json(buyerRes);
+  });
+
+  // Seller subscription confirmation/activation/renewal email (only after backend or voucher verification)
+  app.post('/api/emails/subscription-event', requireAuth, async (req: AuthedRequest, res: Response) => {
+    if (!checkEmailRate(`sub:${req.auth!.uid}`, 10)) {
+      res.status(429).json({ error: 'Rate limit exceeded.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      event?: unknown;
+      shopName?: unknown;
+      plan?: unknown;
+      expiresAtMs?: unknown;
+      paymentRef?: unknown;
+    };
+    const allowed = ['payment_confirmed', 'activated', 'reminder_3d', 'reminder_1d', 'expired', 'renewed'] as const;
+    const event = allowed.find((e) => e === body.event);
+    const planSpec = PLAN_SPECS[body.plan as PlanId];
+    if (!event || !planSpec) {
+      res.status(400).json({ error: 'Invalid subscription email event or plan.' });
+      return;
+    }
+    const expiresMs = Number(body.expiresAtMs || 0);
+    const expiresLabel =
+      expiresMs > 0
+        ? new Date(expiresMs).toLocaleDateString('en-UG', { day: 'numeric', month: 'short', year: 'numeric' })
+        : 'Pending';
+    const shopName = String(body.shopName || 'Your Shop').slice(0, 80);
+    const paymentRef = String(body.paymentRef || '').slice(0, 60);
+    const to = req.auth!.email || '';
+
+    const tpl = buildSubscriptionEmail(event, {
+      shopName,
+      planLabel: planSpec.label,
+      amountUgx: planSpec.amountUgx,
+      durationDays: planSpec.durationDays,
+      expiresLabel,
+      paymentRef,
+    });
+    const result = await sendKisakyeEmail({
+      to,
+      recipientRole: 'seller',
+      eventType: `subscription_${event}`,
+      subject: tpl.subject,
+      html: tpl.html,
+      idempotencyKey: paymentRef ? `sub:${event}:${paymentRef}` : undefined,
+    });
+
+    if (event === 'payment_confirmed' || event === 'activated' || event === 'renewed') {
+      const adminGate = shouldSendAdminEvent('sub_payment');
+      const adminTpl = buildAdminNotificationEmail('sub_payment', {
+        summary: `Seller "${shopName}" triggered ${planSpec.label} (${event.replace('_', ' ')}).`,
+        actor: `${shopName} (${to})`,
+        reference: paymentRef || planSpec.id,
+        amountUgx: planSpec.amountUgx,
+        details: `Expires: ${expiresLabel}`,
+      });
+      void sendKisakyeEmail({
+        to: ADMIN_EMAIL,
+        recipientRole: 'admin',
+        eventType: 'admin_sub_payment',
+        subject: adminTpl.subject,
+        html: adminTpl.html,
+        idempotencyKey: paymentRef ? `admin_sub:${paymentRef}` : undefined,
+        skipReason: adminGate.send ? undefined : adminGate.skipReason,
+      });
+    }
+
+    res.json(result);
+  });
+
+  // Seller alerts (admin sends to arbitrary seller email; sellers can notify themselves of low stock)
+  app.post('/api/emails/seller-alert', requireAuth, async (req: AuthedRequest, res: Response) => {
+    if (!checkEmailRate(`seller-alert:${req.auth!.uid}`, 20)) {
+      res.status(429).json({ error: 'Rate limit exceeded.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      to?: unknown;
+      event?: unknown;
+      shopName?: unknown;
+      orderNumber?: unknown;
+      productTitle?: unknown;
+      stockQty?: unknown;
+      amountUgx?: unknown;
+      senderName?: unknown;
+      messagePreview?: unknown;
+      planLabel?: unknown;
+      expiresLabel?: unknown;
+      note?: unknown;
+    };
+    const isAdmin = isAdminUser(req.auth) && isAdminUnlockTokenValid(req.auth!.uid, req.headers['x-admin-unlock']);
+    const targetEmail = isAdmin && typeof body.to === 'string' && body.to.trim() ? body.to.trim() : req.auth!.email;
+    if (!isValidEmail(targetEmail)) {
+      res.status(400).json({ error: 'Valid recipient email required.' });
+      return;
+    }
+    const allowed = [
+      'new_order', 'buyer_payment', 'order_cancelled', 'new_message',
+      'product_approved', 'product_rejected', 'low_stock',
+      'sub_payment_succeeded', 'sub_expiring_soon', 'sub_expired',
+      'selling_activated', 'selling_suspended',
+    ] as const;
+    const event = allowed.find((e) => e === body.event);
+    if (!event) {
+      res.status(400).json({ error: 'Invalid seller alert type.' });
+      return;
+    }
+    // Non-admins can only send low_stock / self alerts to their own email
+    if (!isAdmin && targetEmail.toLowerCase() !== req.auth!.email.toLowerCase()) {
+      res.status(403).json({ error: 'Only administrators can send alerts to another account.' });
+      return;
+    }
+    const tpl = buildSellerAlertEmail(event, {
+      shopName: String(body.shopName || 'Your Shop').slice(0, 80),
+      orderNumber: String(body.orderNumber || '').slice(0, 24),
+      productTitle: String(body.productTitle || '').slice(0, 120),
+      stockQty: body.stockQty !== undefined ? Number(body.stockQty) : undefined,
+      amountUgx: body.amountUgx !== undefined ? Number(body.amountUgx) : undefined,
+      senderName: String(body.senderName || '').slice(0, 100),
+      messagePreview: String(body.messagePreview || '').slice(0, 180),
+      planLabel: String(body.planLabel || '').slice(0, 60),
+      expiresLabel: String(body.expiresLabel || '').slice(0, 60),
+      note: String(body.note || '').slice(0, 300),
+    });
+    const result = await sendKisakyeEmail({
+      to: targetEmail,
+      recipientRole: 'seller',
+      eventType: `seller_${event}`,
+      subject: tpl.subject,
+      html: tpl.html,
+      idempotencyKey:
+        event === 'low_stock'
+          ? `low_stock:${targetEmail}:${String(body.productTitle || '').slice(0, 40)}:${new Date().toISOString().slice(0, 10)}`
+          : undefined,
+    });
+    res.json(result);
+  });
+
+  // Seller approval / status update email (admin-unlocked only)
+  app.post('/api/emails/seller-status', requireAuth, requireAdminUnlocked, async (req: AuthedRequest, res: Response) => {
+    const body = (req.body || {}) as { to?: unknown; shopName?: unknown; status?: unknown; note?: unknown };
+    const to = typeof body.to === 'string' ? body.to.trim() : '';
+    if (!isValidEmail(to)) {
+      res.status(400).json({ error: 'Valid seller email required.' });
+      return;
+    }
+    const allowed = ['approved', 'activated', 'suspended', 'rejected', 'needs_info'] as const;
+    const status = allowed.find((s) => s === body.status);
+    if (!status) {
+      res.status(400).json({ error: 'Invalid seller status.' });
+      return;
+    }
+    const tpl = buildSellerStatusEmail(
+      String(body.shopName || 'Your Shop').slice(0, 80),
+      status,
+      String(body.note || '').slice(0, 300),
+    );
+    const result = await sendKisakyeEmail({
+      to,
+      recipientRole: 'seller',
+      eventType: `seller_status_${status}`,
+      subject: tpl.subject,
+      html: tpl.html,
+    });
+    res.json(result);
+  });
+
+  // Customer complaint / refund request -> Admin alert
+  app.post('/api/emails/admin-alert', requireAuth, async (req: AuthedRequest, res: Response) => {
+    if (!checkEmailRate(`admin-alert:${req.auth!.uid}`, 5)) {
+      res.status(429).json({ error: 'Too many alerts sent. Please wait a minute.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      event?: unknown;
+      summary?: unknown;
+      reference?: unknown;
+      amountUgx?: unknown;
+      details?: unknown;
+    };
+    const allowed = ['refund_requested', 'customer_complaint', 'payment_failed', 'suspicious_activity'] as const;
+    const event = allowed.find((e) => e === body.event);
+    if (!event) {
+      res.status(400).json({ error: 'Invalid admin alert type.' });
+      return;
+    }
+    const gate = shouldSendAdminEvent(event);
+    const tpl = buildAdminNotificationEmail(event, {
+      summary: String(body.summary || 'New marketplace alert').slice(0, 300),
+      actor: req.auth!.email,
+      reference: String(body.reference || '').slice(0, 40),
+      amountUgx: body.amountUgx ? Number(body.amountUgx) : undefined,
+      details: String(body.details || '').slice(0, 400),
+    });
+    const result = await sendKisakyeEmail({
+      to: ADMIN_EMAIL,
+      recipientRole: 'admin',
+      eventType: `admin_${event}`,
+      subject: tpl.subject,
+      html: tpl.html,
+      skipReason: gate.send ? undefined : gate.skipReason,
+    });
+    res.json(result);
+  });
+
+  // Admin: Delivery logs & stats
+  app.get('/api/emails/logs', requireAuth, requireAdminUnlocked, (_req: AuthedRequest, res: Response) => {
+    const { configured, fromAddress } = readEmailSecret();
+    res.json({
+      configured,
+      fromAddress,
+      stats: getEmailStats(),
+      logs: getEmailLogs(150),
+    });
+  });
+
+  // Admin: Notification toggle settings
+  app.get('/api/emails/admin-settings', requireAuth, requireAdminUnlocked, (_req: AuthedRequest, res: Response) => {
+    res.json(getAdminEmailSettings());
+  });
+
+  app.post('/api/emails/admin-settings', requireAuth, requireAdminUnlocked, (req: AuthedRequest, res: Response) => {
+    const body = (req.body || {}) as Partial<AdminEmailSettings>;
+    res.json(updateAdminEmailSettings(body));
+  });
+
+  // Admin: Send live branded test email to ADMIN_EMAIL
+  app.post('/api/emails/test', requireAuth, requireAdminUnlocked, async (_req: AuthedRequest, res: Response) => {
+    const tpl = buildAdminNotificationEmail('new_order', {
+      summary: 'This is a live test email confirming your Kisakye Market automated email system is connected and branded properly.',
+      actor: ADMIN_EMAIL,
+      reference: 'TEST-CHECK',
+      details: 'Primary blue #073B74 · Orange #FF7900 · BUY SMART. SELL MORE.',
+    });
+    const result = await sendKisakyeEmail({
+      to: ADMIN_EMAIL,
+      recipientRole: 'admin',
+      eventType: 'admin_test_email',
+      subject: 'Live Email Test — Kisakye Market',
+      html: tpl.html,
+    });
+    res.json(result);
+  });
+
+  // Admin: Dispatch renewal reminders (3 days, 1 day, expired) for sellers with emails
+  app.post('/api/emails/renewal-reminders', requireAuth, requireAdminUnlocked, async (req: AuthedRequest, res: Response) => {
+    const body = (req.body || {}) as {
+      sellers?: Array<{ email?: string; shopName?: string; plan?: string; expiresAtMs?: number }>;
+    };
+    const list = Array.isArray(body.sellers) ? body.sellers.slice(0, 100) : [];
+    const now = Date.now();
+    const dayMs = 24 * 60 * 60 * 1000;
+    const todayTag = new Date().toISOString().slice(0, 10);
+    let sentCount = 0;
+    let skippedCount = 0;
+
+    for (const s of list) {
+      const email = String(s.email || '').trim();
+      const exp = Number(s.expiresAtMs || 0);
+      if (!isValidEmail(email) || exp <= 0) continue;
+      const planSpec = PLAN_SPECS[(s.plan as PlanId) || 'monthly'] || PLAN_SPECS.monthly;
+      const diff = exp - now;
+      let event: 'reminder_3d' | 'reminder_1d' | 'expired' | null = null;
+      if (diff <= 0 && diff >= -7 * dayMs) event = 'expired';
+      else if (diff > 0 && diff <= dayMs) event = 'reminder_1d';
+      else if (diff > dayMs && diff <= 3 * dayMs) event = 'reminder_3d';
+      if (!event) continue;
+
+      const tpl = buildSubscriptionEmail(event, {
+        shopName: String(s.shopName || 'Your Shop').slice(0, 80),
+        planLabel: planSpec.label,
+        amountUgx: planSpec.amountUgx,
+        durationDays: planSpec.durationDays,
+        expiresLabel: new Date(exp).toLocaleDateString('en-UG', { day: 'numeric', month: 'short', year: 'numeric' }),
+      });
+      const r = await sendKisakyeEmail({
+        to: email,
+        recipientRole: 'seller',
+        eventType: `subscription_${event}`,
+        subject: tpl.subject,
+        html: tpl.html,
+        idempotencyKey: `sub_rem:${event}:${email}:${todayTag}`,
+      });
+      if (r.sent) sentCount += 1;
+      else skippedCount += 1;
+    }
+
+    res.json({ configured: readEmailSecret().configured, sentCount, skippedCount });
+  });
+
+  // Google Play Store Trusted Web Activity (TWA) Digital Asset Links verification.
+  // Set TWA_PACKAGE_NAME and comma-separated TWA_SHA256_FINGERPRINTS in Settings -> Secrets
+  // once you generate your signed Android App Bundle (.aab) via PWABuilder or Bubblewrap.
+  app.get('/.well-known/assetlinks.json', (_req: Request, res: Response) => {
+    const packageName = readSecretEnv('TWA_PACKAGE_NAME');
+    const fingerprints = readSecretEnv('TWA_SHA256_FINGERPRINTS')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    if (!packageName || fingerprints.length === 0) {
+      res.json([]);
+      return;
+    }
+
+    res.json([
+      {
+        relation: ['delegate_permission/common.handle_all_urls'],
+        target: {
+          namespace: 'android_app',
+          package_name: packageName,
+          sha256_cert_fingerprints: fingerprints,
+        },
+      },
+    ]);
+  });
+
   // Mount Vite middleware in dev, or serve built dist/ in production
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.get(/^(?!\/api\/).*/, (_req: Request, res: Response) => {
+    app.get(/^(?!\/api\/|\/\.well-known\/).*/, (_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        watch: null,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
